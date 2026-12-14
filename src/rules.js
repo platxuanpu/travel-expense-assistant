@@ -1,10 +1,9 @@
 // ============================================================
-// 规则与政策依据（固化）
-// 来源目录：/Users/kaiser/Desktop/桌面杂项/差旅文件
-//  A. 黔东南财行〔2024〕46号《黔东南州州级党政机关差旅费管理办法》（扫描件，经 OCR 整理）
-//  B. 黔东南理工职业学院《财务报账管理规定（试行）》（收录于《财务管理实施细则（试行）》）
-//  C. 《差旅费、接待费报账相关表格.docx》（公务差旅审批单 / 旅差费报销明细表）
-//  D. 《差旅单据粘贴单.pdf》（原始单据粘贴单格式）
+// 差旅报销政策标准与地域匹配引擎
+// 政策依据：
+//  A. 《黔东南州州级党政机关差旅费管理办法》（黔东南财行〔2024〕46号）
+//  B. 《黔东南理工职业学院财务报账管理规定（试行）》
+//  C. 学院公务差旅审批单、旅差费报销明细表、原始单据粘贴单标准格式
 // ============================================================
 
 export const POLICY_SRC = {
@@ -16,6 +15,13 @@ export const POLICY_SRC = {
 
 const A = POLICY_SRC.A;
 const B = POLICY_SRC.B;
+
+// ---------- 职级对照说明（面向高校教职工的通俗指引） ----------
+export const LEVEL_GUIDE = {
+  county: '普通教职工、专任教师、辅导员、行政教辅及科级以下人员（含无厅局级职务的高级职称教师）均选此项。',
+  prefecture: '厅局级（州级）及相当职务人员（如学院厅级领导）。',
+  provincial: '省级及相当职务人员。',
+};
 
 // ---------- 补助标准 ----------
 export const MEAL = {
@@ -58,6 +64,7 @@ export const RULES = {
   invoiceForm: `${B}第四条1-3：发票须为发票联或报销联；抬头、日期、品名、单价、数量、金额填写齐全，大小写一致；须有收款单位公章（或收款专用章）及收款人签字（章）。`,
   signatures: `${B}第四条4：所有报账的原始票据，必须有经办人、证明人或验收人、部门领导签字。`,
   noTransfer: `${A}第二十条：差旅费由所在单位承担，不得向下级单位、企业或其他单位转嫁。`,
+  noDoubleMeal: `${A}第十五条：伙食补助费已按出差自然天数包干发放，个人餐饮消费发票一般不得重复计入差旅杂费报销。`,
 };
 
 // ---------- 交通工具等级（第七条） ----------
@@ -68,7 +75,6 @@ export const TRANSPORT_LEVEL = {
     prefecture: { label: '州级及相当职务人员', train: '软席（软座、软卧），高铁/动车一等座，全列软席列车一等软座', ship: '二等舱', plane: '经济舱', other: '凭据报销' },
     county: { label: '县级及以下人员', train: '硬席（硬座、硬卧），高铁/动车二等座，全列软席列车二等软座', ship: '三等舱', plane: '经济舱', other: '凭据报销' },
   },
-  // 席别 → 等级序号（1 省级 2 州级 3 县级）
   trainClassRank: { '商务座': 1, '特等座': 1, '一等座': 2, '一等软座': 2, '软座': 2, '软卧': 2, '动卧': 1, '二等座': 3, '二等软座': 3, '硬座': 3, '硬卧': 3, '无座': 3 },
   planeClassRank: { '公务舱': 1, '商务舱': 1, '头等舱': 1, '一等舱': 1, '经济舱': 3, '经济舱折扣': 3, '超级经济舱': 2 },
   levelRank: { provincial: 1, prefecture: 2, county: 3 },
@@ -76,113 +82,112 @@ export const TRANSPORT_LEVEL = {
 };
 
 // ---------- 住宿费标准限额（元/人/天）[省级, 州级, 县级及以下] ----------
-// 省内（附件1-2）
 export const LODGING_IN_PROVINCE = [
   { name: '贵阳市城区（南明区、云岩区、花溪区、乌当区、观山湖区、白云区）', std: [800, 470, 370], match: ['贵阳', '南明', '云岩', '花溪', '乌当', '观山湖', '白云'] },
   { name: '市（州）党委、政府所在地城区', std: [800, 450, 300], match: ['都匀', '兴义', '遵义', '安顺', '六盘水', '毕节', '铜仁', '凯里'] },
   { name: '省内其他县市', std: [750, 430, 280], match: [], default: true },
 ];
-// 省外（附件1-1），按 地区 → 子区域 列表；std [省级, 州级, 县级及以下]
+
 export const LODGING_OUT_PROVINCE = [
-  { province: '北京', areas: [{ name: '全市', std: [1100, 650, 500] }] },
+  { province: '北京', areas: [{ name: '北京市', std: [1100, 650, 500], match: ['北京'] }] },
   { province: '天津', areas: [
-    { name: '6个中心城区、滨海新区、东丽区、西青区、津南区、北辰区、武清区、宝坻区、静海区、蓟县', std: [800, 480, 380] },
     { name: '宁河区', std: [600, 350, 320], match: ['宁河'] },
+    { name: '天津市城区及滨海新区等', std: [800, 480, 380], match: ['天津', '滨海', '武清', '宝坻', '静海', '蓟州', '蓟县'], default: true },
   ] },
   { province: '河北', areas: [
-    { name: '石家庄市、张家口市、秦皇岛市、廊坊市、承德市、保定市', std: [800, 450, 350], match: ['石家庄', '张家口', '秦皇岛', '廊坊', '承德', '保定'] },
-    { name: '其他地区', std: [800, 450, 310], default: true },
+    { name: '石家庄、张家口、秦皇岛、廊坊、承德、保定', std: [800, 450, 350], match: ['石家庄', '张家口', '秦皇岛', '廊坊', '承德', '保定'] },
+    { name: '河北其他地区', std: [800, 450, 310], match: ['唐山', '邯郸', '邢台', '沧州', '衡水'], default: true },
   ] },
   { province: '山西', areas: [
     { name: '太原市、大同市、晋城市', std: [800, 480, 350], match: ['太原', '大同', '晋城'] },
     { name: '临汾市', std: [800, 480, 330], match: ['临汾'] },
     { name: '阳泉市、长治市、晋中市', std: [800, 480, 310], match: ['阳泉', '长治', '晋中'] },
-    { name: '其他地区', std: [800, 400, 240], default: true },
+    { name: '山西其他地区', std: [800, 400, 240], match: ['运城', '忻州', '朔州', '吕梁'], default: true },
   ] },
   { province: '内蒙古', areas: [
     { name: '呼和浩特市', std: [800, 460, 350], match: ['呼和浩特'] },
-    { name: '其他地区', std: [800, 460, 320], default: true },
+    { name: '内蒙古其他地区', std: [800, 460, 320], match: ['包头', '鄂尔多斯', '赤峰', '通辽', '呼伦贝尔', '乌海', '巴彦淖尔', '乌兰察布'], default: true },
   ] },
   { province: '辽宁', areas: [
     { name: '沈阳市', std: [800, 480, 350], match: ['沈阳'] },
-    { name: '其他地区', std: [800, 480, 330], default: true },
+    { name: '辽宁其他地区', std: [800, 480, 330], match: ['鞍山', '抚顺', '本溪', '丹东', '锦州', '营口', '阜新', '辽阳', '盘锦', '铁岭', '朝阳', '葫芦岛'], default: true },
   ] },
-  { province: '大连', areas: [{ name: '全市', std: [800, 490, 350] }] },
+  { province: '大连', areas: [{ name: '大连市', std: [800, 490, 350], match: ['大连'] }] },
   { province: '吉林', areas: [
-    { name: '长春市、吉林市、延边州、长白山管理区', std: [800, 450, 350], match: ['长春', '吉林', '延边', '长白山'] },
-    { name: '其他地区', std: [750, 400, 300], default: true },
+    { name: '长春市、吉林市、延边州、长白山', std: [800, 450, 350], match: ['长春', '吉林', '延边', '长白山'] },
+    { name: '吉林其他地区', std: [750, 400, 300], match: ['四平', '辽源', '通化', '白山', '松原', '白城'], default: true },
   ] },
   { province: '黑龙江', areas: [
     { name: '哈尔滨市', std: [800, 450, 350], match: ['哈尔滨'] },
-    { name: '其他地区', std: [750, 450, 300], default: true },
+    { name: '黑龙江其他地区', std: [750, 450, 300], match: ['齐齐哈尔', '牡丹江', '佳木斯', '大庆', '鸡西', '双鸭山', '伊春', '七台河', '鹤岗', '黑河', '绥化', '大兴安岭'], default: true },
   ] },
-  { province: '上海', areas: [{ name: '全市', std: [1100, 600, 500] }] },
+  { province: '上海', areas: [{ name: '上海市', std: [1100, 600, 500], match: ['上海'] }] },
   { province: '江苏', areas: [
-    { name: '南京市、苏州市、无锡市、常州市、镇江市', std: [900, 490, 380], match: ['南京', '苏州', '无锡', '常州', '镇江'] },
-    { name: '其他地区', std: [900, 490, 360], default: true },
+    { name: '南京、苏州、无锡、常州、镇江', std: [900, 490, 380], match: ['南京', '苏州', '无锡', '常州', '镇江', '昆山', '江阴'] },
+    { name: '江苏其他地区', std: [900, 490, 360], match: ['徐州', '南通', '连云港', '淮安', '盐城', '扬州', '泰州', '宿迁'], default: true },
   ] },
   { province: '浙江', areas: [
     { name: '杭州市', std: [900, 500, 400], match: ['杭州'] },
-    { name: '其他地区', std: [800, 490, 340], default: true },
+    { name: '浙江其他地区', std: [800, 490, 340], match: ['温州', '嘉兴', '湖州', '绍兴', '金华', '衢州', '舟山', '台州', '丽水', '义乌'], default: true },
   ] },
-  { province: '宁波', areas: [{ name: '全市', std: [800, 450, 350] }] },
-  { province: '安徽', areas: [{ name: '全省', std: [800, 460, 350] }] },
+  { province: '宁波', areas: [{ name: '宁波市', std: [800, 450, 350], match: ['宁波'] }] },
+  { province: '安徽', areas: [{ name: '安徽省', std: [800, 460, 350], match: ['合肥', '芜湖', '蚌埠', '淮南', '马鞍山', '淮北', '铜陵', '安庆', '黄山', '滁州', '阜阳', '宿州', '六安', '亳州', '池州', '宣城'], default: true }] },
   { province: '福建', areas: [
-    { name: '福州市、泉州市、平潭综合实验区', std: [900, 480, 380], match: ['福州', '泉州', '平潭'] },
-    { name: '其他地区', std: [900, 480, 350], default: true },
+    { name: '福州市、泉州市、平潭', std: [900, 480, 380], match: ['福州', '泉州', '平潭'] },
+    { name: '福建其他地区', std: [900, 480, 350], match: ['莆田', '三明', '漳州', '南平', '龙岩', '宁德'], default: true },
   ] },
-  { province: '厦门', areas: [{ name: '全市', std: [900, 500, 400] }] },
-  { province: '江西', areas: [{ name: '全省', std: [800, 470, 350] }] },
+  { province: '厦门', areas: [{ name: '厦门市', std: [900, 500, 400], match: ['厦门'] }] },
+  { province: '江西', areas: [{ name: '江西省', std: [800, 470, 350], match: ['南昌', '景德镇', '萍乡', '九江', '新余', '鹰潭', '赣州', '吉安', '宜春', '抚州', '上饶'], default: true }] },
   { province: '山东', areas: [
-    { name: '济南市、淄博市、枣庄市、东营市、烟台市、潍坊市、济宁市、泰安市、威海市、日照市', std: [800, 480, 380], match: ['济南', '淄博', '枣庄', '东营', '烟台', '潍坊', '济宁', '泰安', '威海', '日照'] },
-    { name: '其他地区', std: [800, 460, 360], default: true },
+    { name: '济南、淄博、枣庄、东营、烟台、潍坊、济宁、泰安、威海、日照', std: [800, 480, 380], match: ['济南', '淄博', '枣庄', '东营', '烟台', '潍坊', '济宁', '泰安', '威海', '日照', '曲阜'] },
+    { name: '山东其他地区', std: [800, 460, 360], match: ['临沂', '德州', '聊城', '滨州', '菏泽'], default: true },
   ] },
-  { province: '青岛', areas: [{ name: '全市', std: [800, 490, 380] }] },
+  { province: '青岛', areas: [{ name: '青岛市', std: [800, 490, 380], match: ['青岛'] }] },
   { province: '河南', areas: [
     { name: '郑州市', std: [900, 480, 380], match: ['郑州'] },
-    { name: '其他地区', std: [800, 480, 330], default: true },
+    { name: '河南其他地区', std: [800, 480, 330], match: ['开封', '洛阳', '平顶山', '安阳', '鹤壁', '新乡', '焦作', '濮阳', '许昌', '漯河', '三门峡', '南阳', '商丘', '信阳', '周口', '驻马店', '济源'], default: true },
   ] },
   { province: '湖北', areas: [
     { name: '武汉市', std: [800, 480, 350], match: ['武汉'] },
-    { name: '其他地区', std: [800, 480, 320], default: true },
+    { name: '湖北其他地区', std: [800, 480, 320], match: ['黄石', '十堰', '宜昌', '襄阳', '鄂州', '荆门', '孝感', '荆州', '黄冈', '咸宁', '随州', '恩施'], default: true },
   ] },
   { province: '湖南', areas: [
     { name: '长沙市', std: [800, 450, 350], match: ['长沙'] },
-    { name: '其他地区', std: [800, 450, 330], default: true },
+    { name: '湖南其他地区', std: [800, 450, 330], match: ['株洲', '湘潭', '衡阳', '邵阳', '岳阳', '常德', '张家界', '益阳', '郴州', '永州', '怀化', '娄底', '湘西'], default: true },
   ] },
   { province: '广东', areas: [
-    { name: '广州市、珠海市、佛山市、东莞市、中山市、江门市', std: [900, 550, 450], match: ['广州', '珠海', '佛山', '东莞', '中山', '江门'] },
-    { name: '其他地区', std: [850, 530, 420], default: true },
+    { name: '广州、珠海、佛山、东莞、中山、江门', std: [900, 550, 450], match: ['广州', '珠海', '佛山', '东莞', '中山', '江门'] },
+    { name: '广东其他地区', std: [850, 530, 420], match: ['韶关', '汕头', '湛江', '茂名', '肇庆', '惠州', '梅州', '汕尾', '河源', '阳江', '清远', '潮州', '揭阳', '云浮'], default: true },
   ] },
-  { province: '深圳', areas: [{ name: '全市', std: [900, 550, 450] }] },
+  { province: '深圳', areas: [{ name: '深圳市', std: [900, 550, 450], match: ['深圳'] }] },
   { province: '广西', areas: [
     { name: '南宁市', std: [800, 470, 350], match: ['南宁'] },
-    { name: '其他地区', std: [800, 470, 330], default: true },
+    { name: '广西其他地区', std: [800, 470, 330], match: ['柳州', '桂林', '梧州', '北海', '防城港', '钦州', '贵港', '玉林', '百色', '贺州', '河池', '来宾', '崇左'], default: true },
   ] },
   { province: '海南', areas: [
-    { name: '海口市、三沙市、儋州市、澄迈县、五指山市、文昌市、琼海市、万宁市、东方市、定安县、屯昌县、临高县、白沙县、昌江县、乐东县、陵水县、保亭县、琼中县、洋浦开发区', std: [800, 500, 350], default: true },
     { name: '三亚市', std: [1000, 600, 400], match: ['三亚'] },
+    { name: '海口市及海南其他市县', std: [800, 500, 350], match: ['海口', '三沙', '儋州', '澄迈', '五指山', '文昌', '琼海', '万宁', '东方', '定安', '屯昌', '临高', '白沙', '昌江', '乐东', '陵水', '保亭', '琼中', '洋浦'], default: true },
   ] },
   { province: '重庆', areas: [
-    { name: '9个中心城区、北部新区', std: [800, 480, 370], default: true },
-    { name: '其他地区', std: [770, 450, 300] },
+    { name: '重庆主城区', std: [800, 480, 370], match: ['重庆', '渝中', '江北', '南岸', '沙坪坝', '九龙坡', '大渡口', '渝北', '巴南', '北碚', '两江'], default: true },
+    { name: '重庆其他区县', std: [770, 450, 300], match: ['万州', '涪陵', '黔江', '长寿', '江津', '合川', '永川', '南川', '璧山', '铜梁', '潼南', '荣昌', '开州', '梁平', '武隆'] },
   ] },
   { province: '四川', areas: [
     { name: '成都市', std: [900, 470, 370], match: ['成都'] },
     { name: '阿坝州、甘孜州', std: [800, 430, 330], match: ['阿坝', '甘孜'] },
     { name: '绵阳市、乐山市、雅安市', std: [800, 430, 320], match: ['绵阳', '乐山', '雅安'] },
     { name: '宜宾市', std: [800, 430, 300], match: ['宜宾'] },
-    { name: '凉山州', std: [750, 430, 330], match: ['凉山'] },
+    { name: '凉山州', std: [750, 430, 330], match: ['凉山', '西昌'] },
     { name: '德阳市、遂宁市、巴中市', std: [750, 430, 310], match: ['德阳', '遂宁', '巴中'] },
-    { name: '其他地区', std: [750, 430, 300], default: true },
+    { name: '四川其他地区', std: [750, 430, 300], match: ['自贡', '攀枝花', '泸州', '广元', '内江', '南充', '眉山', '广安', '达州', '资阳'], default: true },
   ] },
   { province: '云南', areas: [
-    { name: '昆明市、大理州、丽江市、迪庆州、西双版纳州', std: [900, 480, 380], match: ['昆明', '大理', '丽江', '迪庆', '西双版纳'] },
-    { name: '其他地区', std: [900, 480, 330], default: true },
+    { name: '昆明、大理、丽江、迪庆、西双版纳', std: [900, 480, 380], match: ['昆明', '大理', '丽江', '迪庆', '香格里拉', '西双版纳', '景洪'] },
+    { name: '云南其他地区', std: [900, 480, 330], match: ['曲靖', '玉溪', '保山', '昭通', '普洱', '临沧', '楚雄', '红河', '文山', '德宏', '怒江'], default: true },
   ] },
   { province: '西藏', areas: [
     { name: '拉萨市', std: [800, 500, 350], match: ['拉萨'] },
-    { name: '其他地区', std: [500, 400, 300], default: true },
+    { name: '西藏其他地区', std: [500, 400, 300], match: ['日喀则', '昌都', '林芝', '山南', '那曲', '阿里'], default: true },
   ] },
   { province: '陕西', areas: [
     { name: '西安市', std: [800, 460, 350], match: ['西安'] },
@@ -190,29 +195,29 @@ export const LODGING_OUT_PROVINCE = [
     { name: '杨凌区', std: [680, 320, 260], match: ['杨凌'] },
     { name: '咸阳市、宝鸡市', std: [600, 320, 260], match: ['咸阳', '宝鸡'] },
     { name: '渭南市、韩城市', std: [600, 300, 260], match: ['渭南', '韩城'] },
-    { name: '其他地区', std: [600, 300, 230], default: true },
+    { name: '陕西其他地区', std: [600, 300, 230], match: ['铜川', '汉中', '安康', '商洛'], default: true },
   ] },
   { province: '甘肃', areas: [
     { name: '兰州市', std: [800, 470, 350], match: ['兰州'] },
-    { name: '其他地区', std: [700, 450, 310], default: true },
+    { name: '甘肃其他地区', std: [700, 450, 310], match: ['嘉峪关', '金昌', '白银', '天水', '武威', '张掖', '平凉', '酒泉', '敦煌', '庆阳', '定西', '陇南', '临夏', '甘南'], default: true },
   ] },
   { province: '青海', areas: [
     { name: '西宁市', std: [800, 500, 350], match: ['西宁'] },
     { name: '玉树州、果洛州', std: [600, 350, 300], match: ['玉树', '果洛'] },
     { name: '海北州、黄南州', std: [600, 350, 250], match: ['海北', '黄南'] },
-    { name: '海东市、海南州', std: [600, 300, 250], match: ['海东', '海南'] },
-    { name: '海西州', std: [600, 300, 200], match: ['海西'] },
+    { name: '海东市、海南州', std: [600, 300, 250], match: ['海东', '海南州'] },
+    { name: '海西州', std: [600, 300, 200], match: ['海西', '格尔木', '德令哈'], default: true },
   ] },
   { province: '宁夏', areas: [
     { name: '银川市', std: [800, 470, 350], match: ['银川'] },
-    { name: '其他地区', std: [800, 430, 330], default: true },
+    { name: '宁夏其他地区', std: [800, 430, 330], match: ['石嘴山', '吴忠', '固原', '中卫'], default: true },
   ] },
   { province: '新疆', areas: [
     { name: '乌鲁木齐市', std: [800, 480, 350], match: ['乌鲁木齐'] },
-    { name: '石河子市、克拉玛依市、昌吉州、伊犁州、阿勒泰地区、博州、吐鲁番市、哈密地区、巴州、和田地区、克州', std: [800, 480, 340], match: ['石河子', '克拉玛依', '昌吉', '伊犁', '阿勒泰', '博州', '吐鲁番', '哈密', '巴州', '和田', '克州'] },
+    { name: '石河子、克拉玛依、昌吉、伊犁、阿勒泰、博州、吐鲁番、哈密、巴州、和田、克州', std: [800, 480, 340], match: ['石河子', '克拉玛依', '昌吉', '伊犁', '伊宁', '阿勒泰', '博州', '吐鲁番', '哈密', '巴州', '库尔勒', '和田', '克州'] },
     { name: '喀什地区', std: [780, 480, 300], match: ['喀什'] },
     { name: '阿克苏地区', std: [700, 450, 300], match: ['阿克苏'] },
-    { name: '塔城地区', std: [700, 400, 300], match: ['塔城'] },
+    { name: '塔城地区', std: [700, 400, 300], match: ['塔城'], default: true },
   ] },
 ];
 
@@ -230,6 +235,14 @@ export const QDN_ALIAS = ['黔东南', '黔东南州', '黔东南苗族侗族自
 
 // 贵州省其他市州（州外、省内）
 export const GUIZHOU_CITIES = ['贵阳', '遵义', '安顺', '六盘水', '毕节', '铜仁', '都匀', '兴义', '黔南', '黔西南'];
+export const GUIZHOU_DISTRICTS_GY = ['南明', '云岩', '花溪', '乌当', '观山湖', '白云'];
+export const GUIZHOU_OTHER_COUNTIES = [
+  '仁怀', '赤水', '习水', '桐梓', '绥阳', '正安', '道真', '务川', '凤冈', '湄潭', '余庆', '播州',
+  '清镇', '修文', '息烽', '开阳', '福泉', '瓮安', '荔波', '平塘', '惠水', '独山', '罗甸', '贵定', '龙里', '长顺', '三都',
+  '兴仁', '盘州', '水城', '六枝', '织金', '大方', '黔西', '金沙', '威宁', '赫章', '纳雍',
+  '江口', '松桃', '玉屏', '思南', '德江', '印江', '石阡', '沿河', '关岭', '镇宁', '紫云', '普定', '平坝',
+  '贞丰', '普安', '晴隆', '望谟', '册亨', '安龙',
+];
 
 // 凯里市区街道（在此执行公务不报销差旅费）及特殊乡镇
 export const KAILI_CITY = ['大十字', '洗马河', '城西', '西门', '湾溪', '白果井', '开怀', '鸭塘', '白午'];
@@ -238,49 +251,134 @@ export const KAILI_TOWNS = ['炉山', '湾水', '龙场', '旁海', '万潮', '�
 
 export const WEST_THREE = ['西藏', '青海', '新疆'];
 
+// 预构建省外城市关键词索引，按关键词长度降序（避免短词误抢长词）
+const OUT_CITY_INDEX = [];
+for (const entry of LODGING_OUT_PROVINCE) {
+  for (const area of entry.areas) {
+    for (const kw of area.match || []) {
+      OUT_CITY_INDEX.push({ kw, province: entry.province, area });
+    }
+  }
+}
+OUT_CITY_INDEX.sort((a, b) => b.kw.length - a.kw.length);
+
+// 导出全量已知城市词表供票据解析器使用
+export const ALL_KNOWN_CITIES = Array.from(new Set([
+  ...OUT_CITY_INDEX.map((x) => x.kw),
+  ...GUIZHOU_CITIES,
+  ...QDN_COUNTIES,
+  ...GUIZHOU_OTHER_COUNTIES,
+  '香港', '澳门', '台北',
+])).filter((w) => w.length >= 2);
+
 /**
- * 根据目的地文本判定区域：{ scope: 'kailiCity'|'inState'|'inProvince'|'outProvince', province, areaName, lodging:[s,p,c] }
+ * 规范化目的地短名称（如 "哈尔滨" -> "黑龙江省哈尔滨市"、"遵义" -> "贵州省遵义市"）
  */
-export function locate(destination, officialCar = false) {
+export function formatDestinationName(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/[省市区县州]$/.test(s) && s.length >= 3) return s;
+  if (['北京', '上海', '天津', '重庆'].includes(s)) return `${s}市`;
+  if (QDN_COUNTIES.includes(s)) return s === '凯里' ? '贵州省凯里市' : `贵州省${s}县`;
+  if (GUIZHOU_CITIES.includes(s)) {
+    if (s === '黔南' || s === '黔西南') return `贵州省${s}州`;
+    return `贵州省${s}市`;
+  }
+  if (GUIZHOU_OTHER_COUNTIES.includes(s)) return `贵州省${s}`;
+  const hit = OUT_CITY_INDEX.find((x) => x.kw === s);
+  if (hit) {
+    const prov = hit.province;
+    if (['北京', '上海', '天津', '重庆', '大连', '宁波', '厦门', '青岛', '深圳'].includes(prov)) {
+      return `${s}市`;
+    }
+    const suffix = /(?:州|区|县|市)$/.test(s) ? '' : '市';
+    const provSuffix = ['内蒙古', '广西', '西藏', '宁夏', '新疆'].includes(prov) ? '' : '省';
+    return `${prov}${provSuffix}${s}${suffix}`;
+  }
+  return s;
+}
+
+/**
+ * 根据目的地文本判定区域：
+ * { scope: 'kailiCity'|'kailiNear'|'inState'|'inProvince'|'outProvince'|'unknown', province, areaName, lodging:[s,p,c], inState }
+ */
+export function locate(destination) {
   const d = (destination || '').replace(/\s+/g, '');
   if (!d) return { scope: 'unknown', province: '', areaName: '', lodging: null, inState: null };
 
-  // 凯里市区
+  // 1. 凯里市区及下辖乡镇特殊规则
   if (d.includes('凯里')) {
     const hit = KAILI_CITY.find((s) => d.includes(s));
+    const near = KAILI_TOWN_NEAR.find((s) => d.includes(s));
     const town = KAILI_TOWNS.find((s) => d.includes(s));
-    if (hit) return { scope: 'kailiCity', province: '贵州', areaName: '凯里市区', lodging: [800, 450, 300], inState: true };
+    if (hit) return { scope: 'kailiCity', province: '贵州', areaName: `凯里市区（${hit}）`, lodging: [800, 450, 300], inState: true };
+    if (near) return { scope: 'kailiNear', province: '贵州', areaName: `凯里市${near}`, lodging: [800, 450, 300], inState: true };
     if (town) return { scope: 'inState', province: '贵州', areaName: `凯里市${town}镇`, lodging: [800, 450, 300], inState: true };
     if (/凯里(市)?$/.test(d) || d.includes('黔东南') || d.includes('州内')) {
       return { scope: 'inState', province: '贵州', areaName: '黔东南州（凯里市）', lodging: [800, 450, 300], inState: true };
     }
   }
-  if (QDN_ALIAS.some((a) => d.includes(a))) return { scope: 'inState', province: '贵州', areaName: '黔东南州', lodging: [800, 450, 300], inState: true };
 
-  // 州内县（黔东南州所辖，凯里以外）
-  const county = QDN_COUNTIES.find((c) => d.includes(c));
+  // 2. 黔东南州内县（优先避开外省重名如 "海南州" / "白云区"）
+  if (QDN_ALIAS.some((a) => d.includes(a))) {
+    const county = QDN_COUNTIES.find((c) => c !== '凯里' && d.includes(c));
+    if (county) return { scope: 'inState', province: '贵州', areaName: `${county}（黔东南州）`, lodging: [750, 430, 280], inState: true };
+    return { scope: 'inState', province: '贵州', areaName: '黔东南州', lodging: [800, 450, 300], inState: true };
+  }
+
+  const county = QDN_COUNTIES.find((c) => c !== '凯里' && d.includes(c));
   if (county && !GUIZHOU_CITIES.some((c) => d.includes(c))) {
     return { scope: 'inState', province: '贵州', areaName: `${county}（黔东南州）`, lodging: [750, 430, 280], inState: true };
   }
 
-  // 省外
-  const prov = PROVINCES.find((p) => d.includes(p));
-  if (prov && prov !== '贵州') {
-    const entry = LODGING_OUT_PROVINCE.find((p) => p.province === prov);
-    let area = entry && entry.areas.find((a) => (a.match || []).some((m) => d.includes(m)));
-    if (!area) area = entry && entry.areas.find((a) => a.default);
-    if (!area && entry) area = entry.areas[0];
-    return { scope: 'outProvince', province: prov, areaName: area ? area.name : '', lodging: area ? area.std : null, inState: false };
-  }
-  // 省内市州城市名直接出现（如"都匀""遵义"）
+  // 3. 省内市州（先于省外检测，避免 "贵阳市白云区" 等误判）
   const gzCity = GUIZHOU_CITIES.find((c) => d.includes(c));
   if (gzCity) {
     if (gzCity === '贵阳') return { scope: 'inProvince', province: '贵州', areaName: '贵阳市城区', lodging: [800, 470, 370], inState: false };
     return { scope: 'inProvince', province: '贵州', areaName: `${gzCity}（市州所在地城区）`, lodging: [800, 450, 300], inState: false };
   }
+  if (d.includes('贵州') && GUIZHOU_DISTRICTS_GY.some((dist) => d.includes(dist))) {
+    return { scope: 'inProvince', province: '贵州', areaName: '贵阳市城区', lodging: [800, 470, 370], inState: false };
+  }
+  const gzCounty = GUIZHOU_OTHER_COUNTIES.find((c) => d.includes(c));
+  if (gzCounty) {
+    return { scope: 'inProvince', province: '贵州', areaName: `${gzCounty}（省内其他县市）`, lodging: [750, 430, 280], inState: false };
+  }
+
+  // 4. 省外精确城市/区域匹配（支持不写省名的纯城市名，如 "哈尔滨"、"成都"、"兰州"、"广州"、"深圳"、"厦门"）
+  //    特别排除 "海南州" 被 "海南" 省抢走
+  const outCity = OUT_CITY_INDEX.find((x) => d.includes(x.kw));
+  if (outCity) {
+    return {
+      scope: 'outProvince',
+      province: outCity.province,
+      areaName: outCity.area.name,
+      lodging: outCity.area.std,
+      inState: false,
+    };
+  }
+
+  // 5. 省外省份名匹配
+  const prov = PROVINCES.find((p) => p !== '贵州' && d.includes(p));
+  if (prov) {
+    const entry = LODGING_OUT_PROVINCE.find((p) => p.province === prov);
+    let area = entry && entry.areas.find((a) => (a.match || []).some((m) => d.includes(m)));
+    if (!area) area = entry && entry.areas.find((a) => a.default);
+    if (!area && entry) area = entry.areas[0];
+    return {
+      scope: 'outProvince',
+      province: prov,
+      areaName: area ? area.name : prov,
+      lodging: area ? area.std : null,
+      inState: false,
+    };
+  }
+
+  // 6. 贵州兜底
   if (d.includes('贵州') || d.includes('省内')) {
     return { scope: 'inProvince', province: '贵州', areaName: '贵州省内其他县市', lodging: [750, 430, 280], inState: false };
   }
+
   return { scope: 'unknown', province: '', areaName: d, lodging: null, inState: null };
 }
 

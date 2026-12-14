@@ -1,20 +1,24 @@
 {
   "name": "travel-expense-assistant",
-  "productName": "差旅报销助手",
-  "version": "1.0.1",
-  "description": "黔东南理工职业学院 差旅报销单据自动填写工具（离线单机版）",
+  "productName": "黔东南理工差旅报销助手",
+  "version": "2.0.0",
+  "description": "黔东南理工差旅报销助手 — 差旅票据离线识别与报销单据自动生成桌面工具（技术开发：教育技术与信息中心）",
   "main": "electron/main.js",
   "author": {
-    "name": "platxuanpu"
+    "name": "教育技术与信息中心",
+    "url": "https://github.com/platxuanpu/travel-expense-assistant"
   },
   "license": "MIT",
   "private": false,
   "scripts": {
     "start": "electron .",
+    "test": "node --test test/*.test.mjs",
+    "vendor": "node scripts/vendor.js",
     "postinstall": "node scripts/vendor.js",
-    "dist:mac": "electron-builder --mac --arm64 --x64",
-    "dist:win": "electron-builder --win --x64",
-    "dist": "electron-builder --mac --arm64 --x64 --win --x64"
+    "prebuild": "node scripts/vendor.js && npm test",
+    "dist:mac": "npm run prebuild && electron-builder --mac --arm64 --x64",
+    "dist:win": "npm run prebuild && electron-builder --win --x64",
+    "dist": "npm run prebuild && electron-builder --mac --arm64 --x64 --win --x64"
   },
   "devDependencies": {
     "electron": "^33.2.0",
@@ -27,9 +31,11 @@
   },
   "build": {
     "appId": "edu.qdnst.travel",
-    "productName": "差旅报销助手",
+    "productName": "黔东南理工差旅报销助手",
+    "copyright": "Copyright © 教育技术与信息中心",
     "directories": {
-      "output": "release"
+      "output": "release",
+      "buildResources": "build"
     },
     "files": [
       "electron/**",
@@ -37,6 +43,8 @@
       "package.json"
     ],
     "mac": {
+      "icon": "build/icon.icns",
+      "artifactName": "QDNST-TravelExpense-${version}-mac-${arch}.${ext}",
       "target": [
         {
           "target": "dmg",
@@ -51,6 +59,7 @@
       "identity": null
     },
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -67,10 +76,15 @@
       ]
     },
     "nsis": {
+      "artifactName": "QDNST-TravelExpense-${version}-win-setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
-      "createDesktopShortcut": true
+      "createDesktopShortcut": true,
+      "shortcutName": "黔东南理工差旅报销助手"
+    },
+    "portable": {
+      "artifactName": "QDNST-TravelExpense-${version}-win-portable.${ext}"
     }
   },
   "repository": {
@@ -83,9 +97,11 @@
   "homepage": "https://github.com/platxuanpu/travel-expense-assistant#readme",
   "keywords": [
     "差旅报销",
+    "黔东南理工",
     "travel-expense",
     "electron",
     "ocr",
-    "tesseract"
+    "ofd",
+    "pdf"
   ]
 }

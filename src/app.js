@@ -1,414 +1,1346 @@
 // ============================================================
-// 主界面逻辑：拖入票据 → OCR/解析 → 自动填表 → 实时生成单据
+// 黔东南理工差旅报销助手 · 主界面控制器
+// 特性：多格式拖拽/ZIP自动解压 / 业务防呆去重 / 手填保护 / 原票并排对照 /
+//       一键改类 / 草稿自动保存与历史退单秒改 / 撤销栈 / 强校验阻断
 // ============================================================
-import { processFile, fmtDateCN, KIND_LABEL, normalizeText } from './parse.js';
+import {
+  processFile,
+  expandZipFile,
+  analyzeText,
+  SUPPORTED_EXT_RE,
+  KIND_LABEL,
+  normalizeText,
+  daysBetween,
+  nightsBetween,
+} from './parse.js';
 import { compute, MODE_LABEL } from './compute.js';
 import { renderDoc, toHtml, DOC_LIST, yuan } from './forms.js';
-import { RULES, locate, mealRate, transitRate, isWestThree, levelLabel, GUIZHOU_CITIES, QDN_COUNTIES } from './rules.js';
+import { levelLabel, LEVEL_GUIDE, formatDestinationName } from './rules.js';
 
 const $ = (id) => document.getElementById(id);
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 const uid = () => Math.random().toString(36).slice(2, 9);
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-// 将 Electron 对话框选取的文件路径包装成真正的 File 对象，兼容 OCR（createImageBitmap）
+// 将 Electron 选取的文件路径包装成真正的 File 对象（修复原版漏 await Promise.all 的致命 Bug）
 async function toNativeFile(filePath) {
   const name = filePath.split(/[\\/]/).pop();
   const b64 = await window.desk.readFile(filePath);
   const binStr = atob(b64);
   const bytes = new Uint8Array(binStr.length);
   for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-  return new File([bytes.buffer], name, { type: '' });
+  const f = new File([bytes.buffer], name, { type: '' });
+  f._nativePath = filePath;
+  return f;
 }
 
 const DEFAULT_STATE = () => ({
-  travelers: '', level: 'county', department: '', purpose: '', basisDoc: '', destination: '', scopeOverride: 'auto',
-  start: '', end: '', mealDays: null, transitDays: null, officialCar: false, carType: 'own',
-  legs: [], lodging: [], misc: [], files: [], meetingFullBoard: false, homeVisitDays: 0, filler: '', fillDate: today(), notes: '',
+  recordId: '',
+  travelers: '',
+  level: 'county',
+  department: '',
+  purpose: '',
+  basisDoc: '',
+  destination: '',
+  scopeOverride: 'auto',
+  start: '',
+  end: '',
+  mealDays: null,
+  transitDays: null,
+  officialCar: false,
+  carType: 'own',
+  meetingFullBoard: false,
+  allowNoTicket: false,
+  homeVisitDays: 0,
+  filler: '',
+  fillDate: today(),
+  invoiceCountOverride: '',
+  notes: '',
+  legs: [],
+  lodging: [],
+  misc: [],
+  files: [],
 });
+
 let state = DEFAULT_STATE();
-let activeTab = 'legs', activeDoc = 'detail';
+let manualFields = new Set(); // 记录用户手动修改过的字段，绝不被新拖入票据静默覆盖
+let activeTab = 'legs';
+let activeDoc = 'detail';
 let calc = null;
-window.__state = state;
-// 测试钩子：用 canvas 生成中文票面图片走完整 OCR 流程
-let process_merge = false;
-window.__testOcr = async (lines, merge) => { process_merge = !!merge;
-  const cv = document.createElement('canvas'); cv.width = 1400; cv.height = 200 + lines.length * 90;
-  const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height); ctx.fillStyle = '#000'; ctx.font = '44px "Songti SC","SimSun",serif';
-  lines.forEach((t, i) => ctx.fillText(t, 60, 120 + i * 90));
-  const blob = await new Promise((r) => cv.toBlob(r, 'image/png'));
-  const file = new File([blob], 'test.png', { type: 'image/png' });
-  const f = await processFile(file);
-  if (process_merge) { handleFiles([file]); await new Promise((r) => setTimeout(r, 800)); return { kind: f.kind, state: { legs: state.legs, lodging: state.lodging, misc: state.misc, start: state.start, end: state.end, destination: state.destination, purpose: state.purpose, basisDoc: state.basisDoc, files: state.files.map((x) => [x.name, x.kind]) } }; }
-  return { kind: f.kind, data: f.data, text: f.text, error: f.error };
-};
-window.__testFile = async (name, b64) => {
-  const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-  const f = await processFile(new File([bytes], name, { type: 'application/octet-stream' }));
-  return { kind: f.kind, data: f.data, text: (f.text || '').slice(0, 600), pages: f.pages, error: f.error };
-};
-window.__docsJson = () => { try { return JSON.stringify(DOC_LIST.map((d) => ({ id: d.id, o: d.orientation, html: toHtml(renderDoc(d.id, state)) }))); } catch (e) { return JSON.stringify({ error: String(e && e.stack || e) }); } };
+let undoStack = [];
+let activeViewerFileId = null;
+let viewerZoom = 100;
+let viewerRotation = 0;
+let importAbortController = null;
+let draftTimer = null;
+let toastTimer = null;
 
-const FIELDS = ['travelers', 'level', 'department', 'purpose', 'basisDoc', 'destination', 'scopeOverride', 'start', 'end', 'officialCar', 'meetingFullBoard', 'homeVisitDays', 'filler', 'fillDate', 'notes', 'carType'];
-const F = { travelers: 'fTravelers', level: 'fLevel', department: 'fDepartment', purpose: 'fPurpose', basisDoc: 'fBasisDoc', destination: 'fDestination', scopeOverride: 'fScope', start: 'fStart', end: 'fEnd', officialCar: 'fOfficialCar', meetingFullBoard: 'fMeeting', homeVisitDays: 'fHomeVisit', filler: 'fFiller', fillDate: 'fFillDate', notes: 'fNotes', carType: 'fCarType' };
+const FIELDS = [
+  'travelers', 'level', 'department', 'purpose', 'basisDoc', 'destination',
+  'scopeOverride', 'start', 'end', 'officialCar', 'meetingFullBoard',
+  'allowNoTicket', 'homeVisitDays', 'filler', 'fillDate', 'invoiceCountOverride',
+  'notes', 'carType',
+];
+const F = {
+  travelers: 'fTravelers', level: 'fLevel', department: 'fDepartment',
+  purpose: 'fPurpose', basisDoc: 'fBasisDoc', destination: 'fDestination',
+  scopeOverride: 'fScope', start: 'fStart', end: 'fEnd',
+  officialCar: 'fOfficialCar', meetingFullBoard: 'fMeeting', allowNoTicket: 'fAllowNoTicket',
+  homeVisitDays: 'fHomeVisit', filler: 'fFiller', fillDate: 'fFillDate',
+  invoiceCountOverride: 'fInvoiceCount', notes: 'fNotes', carType: 'fCarType',
+};
 
-// ---------------- 表单绑定 ----------------
+// ---------------- 撤销栈 & 草稿自动保存 ----------------
+function snapshotState() {
+  return JSON.stringify({
+    state: {
+      ...state,
+      files: state.files.map((f) => ({ ...f, rawB64: undefined })),
+    },
+    manualFields: [...manualFields],
+  });
+}
+
+let lastUndoAt = 0;
+function pushUndo(force = false) {
+  const now = Date.now();
+  if (!force && now - lastUndoAt < 700) return;
+  const snap = snapshotState();
+  if (undoStack.length && undoStack[undoStack.length - 1] === snap) return;
+  undoStack.push(snap);
+  if (undoStack.length > 30) undoStack.shift();
+  lastUndoAt = now;
+  updateUndoBtn();
+}
+
+function performUndo() {
+  if (!undoStack.length) return;
+  const rawB64Map = Object.fromEntries(state.files.map((f) => [f.id, f.rawB64 || '']));
+  const prev = JSON.parse(undoStack.pop());
+  state = { ...DEFAULT_STATE(), ...prev.state };
+  for (const f of state.files) {
+    if (rawB64Map[f.id]) f.rawB64 = rawB64Map[f.id];
+  }
+  manualFields = new Set(prev.manualFields || []);
+  syncForm();
+  renderFiles();
+  recompute();
+  updateUndoBtn();
+  showToast('已撤销上一步操作');
+}
+
+function updateUndoBtn() {
+  const btn = $('btnUndo');
+  if (btn) btn.disabled = undoStack.length === 0;
+}
+
+function scheduleDraftSave() {
+  if (!window.desk?.saveDraft) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    const slim = {
+      state: {
+        ...state,
+        files: state.files.map((f) => ({
+          ...f,
+          rawB64: '',
+          previewUrl: f.previewUrl && f.previewUrl.length < 300000 ? f.previewUrl : '',
+        })),
+      },
+      manualFields: [...manualFields],
+    };
+    window.desk.saveDraft(slim).catch(() => {});
+  }, 800);
+}
+
+// ---------------- 轻提示 Toast ----------------
+function showToast(msg, actionText = '', onAction = null, duration = 3800) {
+  const box = $('toast');
+  box.innerHTML = `<span>${esc(msg)}</span>${actionText ? `<button type="button" id="toastAct">${esc(actionText)}</button>` : ''}`;
+  box.classList.remove('hidden');
+  if (actionText && onAction) {
+    const btn = $('toastAct');
+    if (btn) btn.onclick = () => { box.classList.add('hidden'); onAction(); };
+  }
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => box.classList.add('hidden'), duration);
+}
+
+function showImportNotice(lines) {
+  const box = $('importNotice');
+  if (!lines || !lines.length) { box.classList.add('hidden'); return; }
+  box.innerHTML = `<div>${lines.map((l) => `<div>• ${esc(l)}</div>`).join('')}</div><button type="button" class="mini-btn" id="closeNotice">知道了</button>`;
+  box.classList.remove('hidden');
+  $('closeNotice').onclick = () => box.classList.add('hidden');
+}
+
+// ---------------- 表单绑定（带用户手填保护） ----------------
 function bindForm() {
   for (const k of FIELDS) {
     const el = $(F[k]);
     if (!el) continue;
-    const ev = el.type === 'checkbox' ? 'change' : 'input';
+    const ev = el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input';
     el.addEventListener(ev, () => {
+      pushUndo();
       const v = el.type === 'checkbox' ? el.checked : el.value;
+      if (v !== '' && v !== false) manualFields.add(k);
+      else if (['destination', 'start', 'end', 'purpose', 'basisDoc'].includes(k)) manualFields.delete(k);
       setField(k, v);
     });
   }
   for (const [id, key] of [['fMealDays', 'mealDays'], ['fTransitDays', 'transitDays']]) {
-    $(id).addEventListener('input', () => { state[key] = $(id).value === '' ? null : Math.max(0, Number($(id).value) || 0); recompute(false); });
+    $(id).addEventListener('input', () => {
+      pushUndo();
+      const val = $(id).value;
+      state[key] = val === '' ? null : Math.max(0, Number(val) || 0);
+      if (val !== '') manualFields.add(key); else manualFields.delete(key);
+      recompute(true);
+    });
   }
+  $('btnFillToday').onclick = () => {
+    pushUndo();
+    state.fillDate = today();
+    manualFields.add('fillDate');
+    syncForm();
+    recompute();
+  };
 }
+
 function setField(k, v) {
   state[k] = v;
-  // 自动修正：结束日期不早于开始日期
   if (k === 'start' || k === 'end') {
-    if (k === 'end' && state.start && state.end && state.end < state.start) state.start = state.end, $(F.start).value = state.end;
-    if (k === 'start' && state.start && state.end && state.end < state.start) state.end = state.start, $(F.end).value = state.start;
-    recompute();
+    if (state.start && state.end && state.end < state.start) {
+      if (k === 'end') { state.start = state.end; $(F.start).value = state.end; }
+      else { state.end = state.start; $(F.end).value = state.start; }
+      showToast('已自动调整起止日期，避免结束日期早于开始日期');
+    }
+    if (!manualFields.has('fillDate') && state.end) {
+      state.fillDate = state.end;
+      $(F.fillDate).value = state.fillDate;
+    }
   }
   if (k === 'meetingFullBoard') {
     const d = calc ? calc.days : 0;
     if (v && d > 0) { state.mealDays = Math.min(2, d); state.transitDays = Math.min(2, d); }
     else { state.mealDays = null; state.transitDays = null; }
-    recompute();
+    syncForm();
+  }
+  if (k === 'officialCar') {
+    $('carTypeWrap').classList.toggle('hidden', !v);
+  }
+  if (k === 'level') {
+    $('levelGuide').textContent = LEVEL_GUIDE[v] || '';
   }
   recompute();
 }
+
 function syncForm() {
-  window.__state = state;
-  for (const k of FIELDS) { const el = $(F[k]); if (!el) continue; if (el.type === 'checkbox') el.checked = !!state[k]; else el.value = state[k] ?? ''; }
+  for (const k of FIELDS) {
+    const el = $(F[k]);
+    if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!state[k];
+    else el.value = state[k] ?? '';
+  }
   $('fMealDays').value = state.mealDays ?? '';
   $('fTransitDays').value = state.transitDays ?? '';
   $('carTypeWrap').classList.toggle('hidden', !state.officialCar);
+  $('levelGuide').textContent = LEVEL_GUIDE[state.level] || '';
 }
 
-// ---------------- 文件处理 ----------------
-function showProgress(entry, m) {
+// ---------------- 智能行程聚类、起止日期与目的地推断 ----------------
+function recomputeAutoMeta() {
+  // 1) 从真实票据中收集日期（优先级：交通乘车日 / 住宿入离店日 > 通知会议时间）
+  const ticketDates = [];
+  for (const l of state.legs) if (l.date) ticketDates.push(l.date);
+  for (const l of state.lodging) {
+    if (l.checkIn) ticketDates.push(l.checkIn);
+    if (l.checkOut) ticketDates.push(l.checkOut);
+    else if (!l.checkIn && l.invoiceDate) ticketDates.push(l.invoiceDate);
+  }
+
+  let bestStart = '', bestEnd = '';
+  if (ticketDates.length) {
+    // 聚类防混票：若某几张票集中在 25 天内，踢出远离主簇的“别次出差”离群日期
+    const sorted = [...ticketDates].sort();
+    let bestCluster = [sorted[0]];
+    for (let i = 0; i < sorted.length; i++) {
+      const cluster = [];
+      for (let j = i; j < sorted.length; j++) {
+        if (daysBetween(sorted[i], sorted[j]) <= 25) cluster.push(sorted[j]);
+      }
+      if (cluster.length > bestCluster.length || (cluster.length === bestCluster.length && cluster[cluster.length - 1] > bestCluster[bestCluster.length - 1])) {
+        bestCluster = cluster;
+      }
+    }
+    bestStart = bestCluster[0];
+    bestEnd = bestCluster[bestCluster.length - 1];
+  } else {
+    // 仅在无任何票据日期时，参考出差通知里的会议起止日
+    const doc = state.files.find((f) => f.kind === 'doc' && !f.ignored && !f.duplicateOf && f.data?.start);
+    if (doc) {
+      bestStart = doc.data.start;
+      bestEnd = doc.data.end || doc.data.start;
+    }
+  }
+
+  if (!manualFields.has('start') && bestStart) state.start = bestStart;
+  if (!manualFields.has('end') && bestEnd) state.end = bestEnd;
+  if (state.start && state.end && state.end < state.start) {
+    // 起止倒挂自动纠正
+    const tmp = state.start;
+    state.start = state.end;
+    state.end = tmp;
+  }
+  if (!manualFields.has('fillDate') && state.end) {
+    state.fillDate = state.end;
+  }
+
+  // 2) 目的地加权推断（住宿权重 3 > 交通非凯里站 2 > 出差通知显式地点 1，避免中转站或主办方抢占）
+  if (!manualFields.has('destination')) {
+    const cleanCity = (s) => String(s || '')
+      .replace(/(?:高铁|动车)?(?:南站|北站|东站|西站|新站|站|国际机场|机场)$/, '')
+      .replace(/[南北东西]$/, '')
+      .trim();
+    const scoreMap = {};
+    const addVote = (raw, weight) => {
+      const c = cleanCity(raw);
+      if (!c || c.length < 2 || /^凯里/.test(c) || c === '贵州' || c === '黔东南') return;
+      scoreMap[c] = (scoreMap[c] || 0) + weight;
+    };
+    for (const l of state.lodging) {
+      const ln = Math.max(1, Number(l.nights) || 1);
+      for (const c of l.cities || []) addVote(c, 3 * ln);
+    }
+    for (const l of state.legs) {
+      addVote(l.to, 2);
+      addVote(l.from, 1);
+    }
+    for (const f of state.files) {
+      if (f.kind === 'doc' && !f.ignored && !f.duplicateOf && f.data?.place) {
+        addVote(f.data.place, 2);
+      }
+    }
+    const winner = Object.entries(scoreMap).sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (winner) state.destination = formatDestinationName(winner);
+  }
+}
+
+// ---------------- 文件处理管线（ZIP 展开 + 去重 + 归并 + 取消支持） ----------------
+function showProgress(name, m) {
   const box = $('progress');
   box.classList.remove('hidden');
   let pct = 0, txt = '';
-  if (m.status === 'loading') txt = '加载识别引擎…';
-  else if (m.status === 'initializing api' || m.status === 'initializing language') txt = '初始化…';
+  if (m.status === 'loading' || m.status === 'loading tesseract core') txt = '首次加载离线 OCR 引擎…';
+  else if (m.status === 'initializing api' || m.status === 'initializing language' || m.status === 'loading language traineddata') txt = '初始化中文识别模型…';
   else if (m.status === 'recognizing text') { pct = m.progress || 0; txt = `文字识别 ${Math.round(pct * 100)}%`; }
-  else if (m.status === 'page') { pct = 1; txt = `第 ${m.page}/${m.total} 页完成`; }
+  else if (m.status === 'page') { pct = (m.page || 1) / Math.max(1, m.total || 1); txt = `第 ${m.page}/${m.total} 页`; }
+  else txt = m.status || '解析中…';
   $('progressBar').style.width = `${Math.round(pct * 100)}%`;
-  $('progressText').textContent = `${entry ? entry.name : ''}：${txt}`;
-  $('statusText').textContent = $('progressText').textContent;
+  $('progressText').textContent = `${name} · ${txt}`;
+  $('statusText').textContent = `正在识别：${name}（${txt}）`;
 }
-function hideProgress() { $('progress').classList.add('hidden'); }
 
-async function handleFiles(list) {
-  const files = [...list].filter((f) => /\.(pdf|jpe?g|png|bmp|webp|tiff?|docx|txt)$/i.test(f.name));
-  if (!files.length) { setStatus('没有可识别的文件（支持 PDF/JPG/PNG/DOCX/TXT）'); return; }
+function hideProgress() {
+  $('progress').classList.add('hidden');
+}
+
+async function handleFiles(rawList) {
+  const incoming = [...(rawList || [])];
+  if (!incoming.length) return;
+
+  const queue = [];
+  const notices = [];
+
+  for (const f of incoming) {
+    if (!f || !f.name) continue;
+    if (/\.zip$/i.test(f.name)) {
+      try {
+        const { extracted, skipped } = await expandZipFile(f);
+        if (extracted.length) {
+          queue.push(...extracted);
+          notices.push(`已自动解压 ${f.name}，提取出 ${extracted.length} 个票据/文件`);
+        } else {
+          notices.push(`压缩包 ${f.name} 中未发现支持的票据文件`);
+        }
+        if (skipped.length) notices.push(`压缩包 ${f.name} 中跳过 ${skipped.length} 个不支持文件：${skipped.slice(0, 3).join('、')}`);
+      } catch (e) {
+        notices.push(`压缩包 ${f.name} 解压失败（可能已损坏或加密）：${e.message || e}`);
+      }
+    } else if (SUPPORTED_EXT_RE.test(f.name)) {
+      queue.push(f);
+    } else {
+      notices.push(`已跳过不支持的文件：${f.name}（支持 PDF / OFD / ZIP / 图片 / DOCX / DOC / XLSX / TXT）`);
+    }
+  }
+
+  if (!queue.length) {
+    showImportNotice(notices.length ? notices : ['没有可识别的文件（支持 PDF / OFD / ZIP / 图片 / DOCX / DOC / XLSX / TXT）']);
+    setStatus('未导入可识别文件');
+    return;
+  }
+
+  pushUndo(true);
   $('drop').classList.remove('over');
-  setStatus(`正在处理 ${files.length} 个文件…`);
-  for (const f of files) {
-    const entry = { id: uid(), name: f.name, path: window.desk?.filePath ? window.desk.filePath(f) : '', size: f.size, kind: 'pending', data: {}, status: 'waiting', error: '', text: '' };
+  importAbortController = new AbortController();
+  const signal = importAbortController.signal;
+  setStatus(`准备识别 ${queue.length} 个文件…`);
+
+  let dupCount = 0;
+  let errCount = 0;
+  for (let i = 0; i < queue.length; i++) {
+    if (signal.aborted) {
+      notices.push(`已手动取消，剩余 ${queue.length - i} 个文件未处理`);
+      break;
+    }
+    const f = queue[i];
+    const entry = {
+      id: uid(),
+      name: f.name,
+      fromZip: f._fromZip || '',
+      path: f._nativePath || (window.desk?.filePath ? window.desk.filePath(f) : ''),
+      size: f.size,
+      kind: 'pending',
+      reason: '',
+      hash: '',
+      bizKey: '',
+      duplicateOf: '',
+      ignored: false,
+      data: {},
+      text: '',
+      pages: 0,
+      ocr: false,
+      previewUrl: '',
+      rawB64: '',
+      status: 'pending',
+      error: '',
+    };
     state.files.push(entry);
     renderFiles();
-    const res = await processFile(f, { onProgress: (m) => showProgress(entry, m) });
-    Object.assign(entry, { kind: res.kind, data: res.data, text: res.text, pages: res.pages, ocr: res.ocr, error: res.error, status: res.error ? 'error' : 'done' });
-    if (!entry.error) mergeFile(entry);
+
+    const res = await processFile(f, {
+      onProgress: (m) => showProgress(entry.name, m),
+      signal,
+    });
+
+    Object.assign(entry, {
+      kind: res.kind,
+      reason: res.reason,
+      hash: res.hash,
+      bizKey: res.bizKey,
+      data: res.data,
+      text: res.text,
+      pages: res.pages,
+      ocr: res.ocr,
+      ocrTruncated: res.ocrTruncated,
+      previewUrl: res.previewUrl,
+      rawB64: res.rawB64,
+      error: res.error,
+      status: res.error ? 'error' : 'done',
+    });
+
+    if (entry.error) {
+      errCount += 1;
+    } else {
+      // 双重去重检查：相同文件哈希 或 相同发票号/业务主键
+      const dup = state.files.find((other) =>
+        other.id !== entry.id &&
+        other.status === 'done' &&
+        !other.duplicateOf &&
+        !other.ignored &&
+        ((entry.hash && other.hash === entry.hash) || (entry.bizKey && other.bizKey === entry.bizKey))
+      );
+      if (dup) {
+        entry.duplicateOf = dup.name;
+        dupCount += 1;
+        notices.push(`已拦截重复票据：${entry.name}（与“${dup.name}”为同一张票据）`);
+      } else {
+        mergeFileToEntries(entry);
+      }
+      if (entry.ocrTruncated) {
+        notices.push(`${entry.name} 页数较多，为防卡顿仅对前 3 页扫描件进行了文字识别`);
+      }
+    }
     renderFiles();
+    recomputeAutoMeta();
+    syncForm();
     recompute();
   }
+
+  importAbortController = null;
   hideProgress();
-  setStatus(`已处理 ${files.length} 个文件，请核对左侧出差信息与中间票据明细`);
+  if (notices.length) showImportNotice(notices);
+  setStatus(`已处理 ${queue.length} 个文件${dupCount ? `，拦截 ${dupCount} 张重复票` : ''}${errCount ? `，${errCount} 个失败` : ''} · 点击任意条目可并排对照原票`);
 }
 
-// 自动推断目的地：取住宿/行程中出现最多的非凯里城市，贵州城市加省名
-function pickDestination() {
-  if (state.destination) return;
-  const clean = (s) => String(s || '').replace(/凯里.*/, '').replace(/(站|机场|南站|北站|东站|西站)$/, '').replace(/[南北东西]$/, '');
-  const counts = {};
-  for (const l of state.lodging) for (const c of l.cities || []) if (!/凯里/.test(c)) counts[clean(c)] = (counts[clean(c)] || 0) + 2;
-  for (const l of state.legs) { const c = clean(l.to); if (c) counts[c] = (counts[c] || 0) + 1; }
-  const best = Object.entries(counts).sort((a, b) => b[1] - a[1]).map((x) => x[0]).find(Boolean);
-  if (!best) return;
-  const core = GUIZHOU_CITIES.find((c) => best.startsWith(c)) || QDN_COUNTIES.find((c) => best.startsWith(c));
-  state.destination = core ? `贵州省${core}${best.slice(core.length)}` : best;
-}
-function mergeFile(f) {
-  mergeFileInner(f);
-  pickDestination();
-}
-function mergeFileInner(f) {
+function mergeFileToEntries(f) {
   const d = f.data || {};
-  const firstDate = d.date || d.checkIn || d.invoiceDate || '';
-  if (firstDate) { if (!state.start) state.start = firstDate; if (!state.end || state.end < firstDate) state.end = firstDate; }
   switch (f.kind) {
     case 'train':
     case 'plane': {
       if (state.legs.some((l) => l.fileId === f.id)) break;
-      state.legs.push({ id: uid(), fileId: f.id, mode: f.kind, date: d.date || state.start, from: d.from || '', to: d.to || '', trainNo: d.trainNo || '', flight: d.flight || '', seatClass: d.seatClass || '', amount: d.amount || 0, fee: d.fee || 0 });
+      state.legs.push({
+        id: uid(),
+        fileId: f.id,
+        mode: f.kind,
+        date: d.date || '',
+        invoiceDate: d.invoiceDate || '',
+        invoiceNo: d.invoiceNo || '',
+        from: d.from || '',
+        to: d.to || '',
+        trainNo: d.trainNo || '',
+        flight: d.flight || '',
+        seatClass: d.seatClass || '',
+        amount: d.amount || 0,
+        fee: d.fee || 0,
+        missingFields: d.missingFields || [],
+      });
       break;
     }
     case 'transport-other': {
       if (state.legs.some((l) => l.fileId === f.id)) break;
       const bus = /客车|班车|大巴|客运|快巴/.test(f.text);
-      state.legs.push({ id: uid(), fileId: f.id, mode: bus ? 'bus' : 'car', date: d.date || state.start, from: d.from || '', to: d.to || '', trainNo: '', flight: '', seatClass: '', amount: d.amount || 0, fee: 0 });
+      state.legs.push({
+        id: uid(),
+        fileId: f.id,
+        mode: bus ? 'bus' : 'car',
+        date: d.date || '',
+        invoiceDate: d.invoiceDate || '',
+        invoiceNo: d.invoiceNo || '',
+        from: d.from || '',
+        to: d.to || '',
+        trainNo: '',
+        flight: '',
+        seatClass: '',
+        amount: d.amount || 0,
+        fee: 0,
+        missingFields: d.amount ? [] : ['amount'],
+      });
       break;
     }
     case 'lodging': {
       if (state.lodging.some((l) => l.fileId === f.id)) break;
-      state.lodging.push({ id: uid(), fileId: f.id, hotel: d.hotel || '', invoiceNo: d.invoiceNo || '', invoiceDate: d.invoiceDate || '', checkIn: d.checkIn || '', checkOut: d.checkOut || '', nights: d.nights || (d.checkIn && d.checkOut ? Math.round((new Date(d.checkOut) - new Date(d.checkIn)) / 86400000) : ''), amount: d.amount || 0, cities: d.cities || [] });
-      if (d.checkOut && (!state.end || d.checkOut > state.end)) state.end = d.checkOut;
+      const calcNights = d.nights || (d.checkIn && d.checkOut ? nightsBetween(d.checkIn, d.checkOut) : '');
+      state.lodging.push({
+        id: uid(),
+        fileId: f.id,
+        hotel: d.hotel || '',
+        invoiceNo: d.invoiceNo || '',
+        invoiceDate: d.invoiceDate || '',
+        checkIn: d.checkIn || '',
+        checkOut: d.checkOut || '',
+        nights: calcNights,
+        amount: d.amount || 0,
+        cities: d.cities || [],
+        missingFields: d.missingFields || [],
+      });
       break;
     }
     case 'invoice-other': {
       if (state.misc.some((m) => m.fileId === f.id)) break;
-      state.misc.push({ id: uid(), fileId: f.id, item: d.item || f.name.replace(/\.[^.]+$/, ''), amount: d.amount || 0, date: d.date || '' });
+      state.misc.push({
+        id: uid(),
+        fileId: f.id,
+        item: d.item || f.name.replace(/\.[^.]+$/, ''),
+        amount: d.amount || 0,
+        date: d.date || '',
+        invoiceNo: d.invoiceNo || '',
+      });
       break;
     }
     case 'doc': {
-      if (!state.basisDoc) state.basisDoc = d.title || f.name.replace(/\.[^.]+$/, '');
-      if (!state.purpose && (d.isMeeting || d.title)) state.purpose = d.title ? `参加${d.title.replace(/^(关于|关于印发)/, '').replace(/的通知$|的函$/, '')}` : '';
-      if (d.start && !state.start) state.start = d.start;
-      if (d.end && (!state.end || d.end < state.end)) state.end = d.end;
-      if (d.fullBoard) state.meetingFullBoard = true;
-      if (d.place && !state.destination) state.destination = d.place;
+      if (!manualFields.has('basisDoc') && !state.basisDoc && d.title) {
+        state.basisDoc = d.title;
+      }
+      if (!manualFields.has('purpose') && !state.purpose && d.title) {
+        const cleanTitle = d.title.replace(/^(?:关于|关于印发|关于举办|关于召开)/, '').replace(/(?:的通知|的函|邀请函)$/, '').trim();
+        if (cleanTitle.length >= 4) state.purpose = `参加${cleanTitle}`;
+      }
+      // 只有明确免费包食宿且非费用自理时才自动勾选
+      if (!manualFields.has('meetingFullBoard') && d.fullBoard && !d.selfBoard) {
+        state.meetingFullBoard = true;
+      }
       break;
     }
+    default:
+      // dining / reference / unknown 默认不自动入账
+      break;
   }
-  syncForm();
 }
 
-function renderFiles() {
-  const box = $('fileList');
-  box.innerHTML = '';
-  for (const f of state.files) {
-    const el = document.createElement('div');
-    el.className = 'fcard' + (f.status === 'error' ? ' err' : '');
-    const icon = /\.pdf$/i.test(f.name) ? 'PDF' : /\.(jpe?g|png|bmp|webp|tiff?)$/i.test(f.name) ? '🖼' : /\.docx?$/i.test(f.name) ? 'W' : 'TXT';
-    const tag = f.status === 'pending' ? '处理中…' : f.status === 'waiting' ? '等待' : f.error ? '失败' : KIND_LABEL[f.kind] || '未识别';
-    el.innerHTML = `<div class="ficon">${icon}</div>
-      <div class="fmain"><b title="${esc(f.name)}">${esc(f.name)}</b><span>${(f.size / 1024).toFixed(0)} KB${f.pages ? ` · ${f.pages} 页` : ''}${f.ocr ? ' · 已OCR' : ''}${f.error ? ' · ' + esc(f.error) : ''}</span></div>
-      <span class="ftag ${f.kind === 'doc' ? 'doc' : ''} ${f.error ? 'err' : ''}">${tag}</span>
-      <button class="fx" title="查看识别文字 / 移除">✕</button>`;
-    el.querySelector('.fmain').onclick = () => toggleText(el, f);
-    el.querySelector('.fx').onclick = () => { removeFile(f); };
-    box.appendChild(el);
+// 一键切换票据类别（例如将误判的餐饮票/代订票/未知票一键转入对应明细）
+function reclassifyFile(fileId, newKind) {
+  const f = state.files.find((x) => x.id === fileId);
+  if (!f) return;
+  pushUndo(true);
+  // 先移除该文件此前产生的所有明细行
+  state.legs = state.legs.filter((l) => l.fileId !== f.id);
+  state.lodging = state.lodging.filter((l) => l.fileId !== f.id);
+  state.misc = state.misc.filter((m) => m.fileId !== f.id);
+
+  if (newKind === 'ignored') {
+    f.ignored = true;
+    f.duplicateOf = '';
+  } else {
+    f.ignored = false;
+    f.duplicateOf = '';
+    f.kind = newKind;
+    // 用对应解析器重新抽取结构化字段
+    const re = analyzeText(f.text || '', f.name);
+    if (re.kind === newKind) {
+      f.data = re.data;
+    } else {
+      // 保留已有金额/日期并适配目标类别
+      const prevAmt = f.data?.amount || re.data?.amount || 0;
+      const prevDate = f.data?.date || f.data?.invoiceDate || re.data?.date || '';
+      f.data = { ...re.data, amount: prevAmt, date: prevDate };
+    }
+    mergeFileToEntries(f);
   }
+  recomputeAutoMeta();
+  syncForm();
+  renderFiles();
+  recompute();
+  showToast(`已将“${f.name}”调整为：${newKind === 'ignored' ? '忽略不计' : (KIND_LABEL[newKind] || newKind)}`);
 }
-function toggleText(el, f) {
-  let pre = el.querySelector('pre');
-  if (pre) { pre.remove(); return; }
-  pre = document.createElement('pre');
-  pre.style.cssText = 'grid-column:1/-1;white-space:pre-wrap;font-size:11px;max-height:160px;overflow:auto;background:#f6f8fa;padding:6px;border-radius:6px;margin:0';
-  pre.textContent = f.text ? normalizeText(f.text).slice(0, 3000) : '（无识别文本）';
-  el.appendChild(pre);
-}
+
 function removeFile(f) {
+  pushUndo(true);
   state.files = state.files.filter((x) => x.id !== f.id);
   state.legs = state.legs.filter((l) => l.fileId !== f.id);
   state.lodging = state.lodging.filter((l) => l.fileId !== f.id);
   state.misc = state.misc.filter((m) => m.fileId !== f.id);
-  renderFiles(); recompute();
+  if (activeViewerFileId === f.id) closeViewer();
+  recomputeAutoMeta();
+  syncForm();
+  renderFiles();
+  recompute();
 }
 
-// ---------------- 计算 & 渲染 ----------------
-let _recompRAF = null, _renderRAF = null;
-function recompute(renderDocsFlag = true) {
-  // 防止同一帧内多次重算
-  if (_recompRAF) cancelAnimationFrame(_recompRAF);
-  _recompRAF = requestAnimationFrame(() => { _recompRAF = null; _doRecompute(renderDocsFlag); });
+// ---------------- 文件列表渲染 ----------------
+const RECLASSIFY_OPTIONS = [
+  ['train', '火车票'],
+  ['plane', '飞机票'],
+  ['lodging', '住宿发票'],
+  ['transport-other', '汽车/交通'],
+  ['invoice-other', '其他费用'],
+  ['doc', '出差通知'],
+  ['dining', '餐费(不计)'],
+  ['reference', '参考(不计)'],
+  ['ignored', '忽略此文件'],
+];
+
+function renderFiles() {
+  const box = $('fileList');
+  if (!state.files.length) {
+    box.innerHTML = '';
+    return;
+  }
+  box.innerHTML = '';
+  for (const f of state.files) {
+    const el = document.createElement('div');
+    const isWarn = !f.error && !f.duplicateOf && !f.ignored && (f.kind === 'unknown' || f.kind === 'dining');
+    el.className = 'fcard' + (f.status === 'error' ? ' err' : f.duplicateOf || f.ignored ? ' dup' : isWarn ? ' warn-card' : '');
+
+    const extLabel = /\.pdf$/i.test(f.name) ? 'PDF' : /\.ofd$/i.test(f.name) ? 'OFD' : /\.(jpe?g|png|bmp|webp|tiff?)$/i.test(f.name) ? '图' : /\.docx?$/i.test(f.name) ? 'W' : /\.xlsx?$/i.test(f.name) ? '表' : 'TXT';
+    const subParts = [
+      `${Math.max(1, Math.round((f.size || 0) / 1024))} KB`,
+      f.pages ? `${f.pages} 页` : '',
+      f.fromZip ? `来自 ${f.fromZip}` : '',
+      f.ocr ? 'OCR' : '',
+      f.duplicateOf ? `重复于「${f.duplicateOf}」（已拦截）` : '',
+      f.error ? f.error : '',
+    ].filter(Boolean);
+
+    const curVal = f.ignored ? 'ignored' : (RECLASSIFY_OPTIONS.some((o) => o[0] === f.kind) ? f.kind : 'ignored');
+    const selClass = f.error ? 'is-err' : f.kind === 'doc' ? 'is-doc' : f.kind === 'dining' ? 'is-dining' : '';
+
+    el.innerHTML = `
+      <div class="ficon">${extLabel}</div>
+      <div class="fmain" title="点击并排查看原票">
+        <b>${esc(f.name)}</b>
+        <span>${esc(subParts.join(' · '))}</span>
+      </div>
+      ${f.status === 'pending'
+        ? '<span class="small">识别中…</span>'
+        : f.duplicateOf
+          ? '<span class="small" style="color:var(--warn)">重复已拦截</span>'
+          : `<select class="fkind-sel ${selClass}" title="可一键纠正票据类别">
+              ${RECLASSIFY_OPTIONS.map(([k, lbl]) => `<option value="${k}" ${curVal === k ? 'selected' : ''}>${lbl}</option>`).join('')}
+              ${f.kind === 'unknown' && !f.ignored ? '<option value="unknown" selected>未识别</option>' : ''}
+            </select>`}
+      <button type="button" class="mini-btn btn-view" title="在右侧并排查看原票图像与识别文本">原票</button>
+      <button type="button" class="fx" title="移除此文件及关联明细">✕</button>`;
+
+    el.querySelector('.fmain').onclick = () => openViewer(f.id);
+    el.querySelector('.btn-view').onclick = () => openViewer(f.id);
+    const sel = el.querySelector('.fkind-sel');
+    if (sel) sel.onchange = (e) => reclassifyFile(f.id, e.target.value);
+    el.querySelector('.fx').onclick = () => removeFile(f);
+    box.appendChild(el);
+  }
 }
-function _doRecompute(renderDocsFlag) {
-  // 输入校验：修正非法值
+
+// ---------------- 原票并排对照视图 ----------------
+function openViewer(fileId) {
+  const f = state.files.find((x) => x.id === fileId);
+  if (!f) { showToast('该明细为手动录入，未关联原始票据文件'); return; }
+  activeViewerFileId = fileId;
+  viewerZoom = 100;
+  viewerRotation = 0;
+  $('docMode').classList.add('hidden');
+  $('viewerMode').classList.remove('hidden');
+  $('viewerRawText').classList.add('hidden');
+  $('viewerImgWrap').classList.remove('hidden');
+  $('viewerTitle').textContent = f.name;
+  $('viewerMeta').textContent = `${KIND_LABEL[f.kind] || '未识别'}${f.data?.invoiceNo ? ` · 发票号 ${f.data.invoiceNo}` : ''}${f.data?.amount ? ` · ¥${yuan(f.data.amount)}` : ''}`;
+  $('viewerRawText').textContent = f.text ? normalizeText(f.text) : '（未能提取到文本内容）';
+  renderViewerImage(f);
+}
+
+function renderViewerImage(f) {
+  const wrap = $('viewerImgWrap');
+  $('viewerZoom').textContent = `${viewerZoom}%`;
+  if (f.previewUrl) {
+    wrap.innerHTML = `<img src="${f.previewUrl}" alt="${esc(f.name)}" style="transform:scale(${viewerZoom / 100}) rotate(${viewerRotation}deg)">`;
+  } else {
+    wrap.innerHTML = `<div class="viewer-no-img">该文件类型（${esc(f.ext || '文档')}）无可视化页面图像，<br>请点击右上角 <b>「识别文本」</b> 对照提取内容。</div>`;
+  }
+}
+
+function closeViewer() {
+  activeViewerFileId = null;
+  $('viewerMode').classList.add('hidden');
+  $('docMode').classList.remove('hidden');
+  renderDocs();
+}
+
+// ---------------- 计算 & 界面渲染 ----------------
+let _recompRAF = null, _renderRAF = null;
+function recompute(renderDocsFlag = true, renderTabFlag = true) {
+  if (_recompRAF) cancelAnimationFrame(_recompRAF);
+  _recompRAF = requestAnimationFrame(() => { _recompRAF = null; _doRecompute(renderDocsFlag, renderTabFlag); });
+}
+
+function _doRecompute(renderDocsFlag, renderTabFlag = true) {
   if (Number(state.homeVisitDays) < 0) state.homeVisitDays = 0;
-  if (state.officialCar && state.carType === 'bus') state.carType = 'own'; // 公务派车和长途客车互斥
+  if (state.officialCar && state.carType === 'bus') state.carType = 'own';
   for (const l of state.legs) { if (Number(l.amount) < 0) l.amount = 0; if (Number(l.fee) < 0) l.fee = 0; }
   for (const l of state.lodging) { if (Number(l.amount) < 0) l.amount = 0; if (Number(l.nights) < 0) l.nights = 0; }
   for (const m of state.misc) { if (Number(m.amount) < 0) m.amount = 0; }
+
   calc = compute(state);
-  $('fDays').value = calc.days || '';
-  $('fMealDays').placeholder = calc.days ? `自动：${calc.days} 天` : '';
-  $('fTransitDays').placeholder = calc.days ? `自动：${calc.days} 天` : '';
-  // 区域判定
+  $('fDays').value = calc.days ? `${calc.days} 天` : '';
+  $('fMealDays').placeholder = calc.days ? `自动 ${calc.days}` : '自动';
+  $('fTransitDays').placeholder = calc.days ? `自动 ${calc.days}` : '自动';
+  $('fInvoiceCount').placeholder = `自动 ${calc.autoInvoiceCount} 张`;
+
+  // 必填项高亮提示
+  $('fDestination').classList.toggle('field-warn', !state.destination);
+  $('fStart').classList.toggle('field-warn', !state.start || calc.dateInverted);
+  $('fEnd').classList.toggle('field-warn', !state.end || calc.dateInverted);
+
+  // 区域判定信息卡片
   const loc = calc.loc;
-  const scopeText = { kailiCity: '凯里市区', inState: '州内（黔东南州）', inProvince: '州外 · 省内', outProvince: '州外 · 省外', unknown: '无法判定' }[calc.scope] || '';
+  const scopeText = {
+    kailiCity: '凯里市区（不报销）',
+    kailiNear: '凯里市近郊（仅交通费）',
+    inState: '州内（黔东南州）',
+    inProvince: '州外 · 省内',
+    outProvince: '州外 · 省外',
+    unknown: '待判定',
+  }[calc.scope] || '待判定';
   const west = calc.mRate === 120;
-  const lodgingText = calc.nightly ? `${loc.areaName} 住宿限额 <b>${calc.nightly}</b> 元/人/天（${levelLabel(state.level)}）` : '住宿限额：无法判定目的地，请补全目的地名称';
-  $('scopeInfo').innerHTML = `目的地判定：<b>${scopeText}</b>${state.scopeOverride !== 'auto' ? '（手动指定）' : ''}　伙食补助 <b>${calc.mRate}</b> 元/天${west ? '（西藏/青海/新疆）' : ''}　市内交通费 <b>${calc.tRate}</b> 元/天${state.officialCar ? '（公务派车：交通费与市内交通费不报销）' : ''}<br>${lodgingText}　住宿天数 ${calc.nights} 晚`;
-  // 合计
-  const rows = [['城市间交通费', calc.transport], ['伙食补助费', calc.meal], ['市内交通费', calc.transit], ['住宿费', calc.lodgingClaim], ['杂费', calc.miscTotal]];
-  $('totals').innerHTML = `<table>${rows.map(([k, v]) => `<tr><td>${k}</td><td>${yuan(v)}</td></tr>`).join('')}<tr class="sum"><td>报销总额</td><td>${yuan(calc.total)}</td></tr></table>`;
-  // 计数
-  $('nLegs').textContent = state.legs.length; $('nLodging').textContent = state.lodging.length; $('nMisc').textContent = state.misc.length;
-  $('nWarn').textContent = calc.warnings.filter((w) => w.level === 'error' || w.level === 'warn').length;
-  renderTab();
-  if (renderDocsFlag) renderDocs();
+  const lodgingText = calc.nightly
+    ? `${loc.areaName} 限额 <b>${calc.nightly}</b> 元/人/天（${levelLabel(state.level)}）`
+    : '住宿限额：请填写准确的省/市名称';
+  $('scopeInfo').innerHTML = `区域：<b>${scopeText}</b>${state.scopeOverride !== 'auto' ? '（手动）' : ''} · 伙食 <b>${calc.mRate}</b> 元/天${west ? '（藏青新）' : ''} · 市内交通 <b>${calc.tRate}</b> 元/天${state.officialCar ? '（公务派车不报）' : ''}<br>${lodgingText} · 共 ${calc.nights} 晚`;
+
+  // 费用汇总表
+  const rows = [
+    ['城市间交通费', calc.transport],
+    ['伙食补助费', calc.meal],
+    ['市内交通费', calc.transit],
+    ['住宿费（实报）', calc.lodgingClaim],
+    ['其他杂费', calc.miscTotal],
+  ];
+  $('totals').innerHTML = `<table>${rows.map(([k, v]) => `<tr><td>${k}</td><td>¥ ${yuan(v)}</td></tr>`).join('')}<tr class="sum"><td>报销总额（${calc.invoiceCount} 张单据）</td><td>¥ ${yuan(calc.total)}</td></tr></table>`;
+
+  // Tab 徽章计数
+  $('nLegs').textContent = state.legs.length;
+  $('nLodging').textContent = state.lodging.length;
+  $('nMisc').textContent = state.misc.length;
+  const warnCount = calc.warnings.filter((w) => w.level === 'error' || w.level === 'warn').length;
+  const nWarnEl = $('nWarn');
+  nWarnEl.textContent = warnCount;
+  nWarnEl.classList.toggle('has-warn', warnCount > 0);
+
+  // 顶部与右侧阻断状态指示（确保绝不静音打出废单）
+  const badge = $('readyBadge');
+  const banner = $('blockBanner');
+  if (calc.canExport) {
+    badge.className = 'ready-badge ok';
+    badge.textContent = warnCount ? `可出单（${warnCount} 项提醒）` : '校验通过 · 可直接打印';
+    badge.onclick = () => { activeTab = 'warnings'; renderTab(); };
+    banner.classList.add('hidden');
+  } else {
+    badge.className = 'ready-badge err';
+    badge.textContent = `有 ${calc.blockingErrors.length} 项待补全`;
+    badge.onclick = () => { activeTab = 'warnings'; renderTab(); };
+    banner.innerHTML = `<span><b>出单前需先处理：</b>${esc(calc.blockingErrors[0].msg)}</span><button type="button" class="mini-btn" id="btnViewErrs">查看全部(${calc.blockingErrors.length})</button>`;
+    banner.classList.remove('hidden');
+    $('btnViewErrs').onclick = () => { activeTab = 'warnings'; renderTab(); };
+  }
+
+  if (renderTabFlag || activeTab === 'warnings') renderTab();
+  if (renderDocsFlag && !activeViewerFileId) renderDocs();
+  scheduleDraftSave();
 }
 
+// ---------------- 中间卡片式明细编辑器 ----------------
 function renderTab() {
   document.querySelectorAll('.sub-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === activeTab));
   const box = $('tabBody');
   if (activeTab === 'legs') {
-    box.innerHTML = `<div class="leg head"><div>日期</div><div>出发</div><div>到达</div><div>方式</div><div>车次/航班</div><div>席别</div><div>金额（含费）</div><div></div></div>` +
-      state.legs.map((l) => `<div class="leg" data-id="${l.id}">
-        <input data-k="date" type="date" value="${l.date}"><input data-k="from" value="${esc(l.from)}"><input data-k="to" value="${esc(l.to)}">
-        <select data-k="mode">${['train', 'plane', 'ship', 'bus', 'car', 'other'].map((m) => `<option value="${m}" ${l.mode === m ? 'selected' : ''}>${MODE_LABEL[m]}</option>`).join('')}</select>
-        <input data-k="trainNo" value="${esc(l.trainNo)}" placeholder="车次/航班"><input data-k="seatClass" value="${esc(l.seatClass)}" placeholder="席别">
-        <input data-k="amount" type="number" step="0.01" value="${l.amount || ''}" title="票价"><button class="fx">✕</button></div>`).join('') +
-      `<button class="addbtn" id="addLeg">＋ 添加行程（火车 / 飞机 / 汽车）</button>
-       ${state.officialCar ? '<div class="small" style="margin-top:6px">已勾选公务派车：城市间交通费不计入报销金额，仅作行程记录。</div>' : ''}`;
-    bindRows(state.legs, '#addLeg', { mode: 'train', trainNo: '', flight: '', seatClass: '', amount: 0, fee: 0 });
+    if (!state.legs.length) {
+      box.innerHTML = `<div class="empty">暂无交通行程。<br>把火车票、机票、汽车票拖入上方区域，或点击下方手动添加。</div>
+        <button type="button" class="addbtn" id="addLeg">＋ 手动添加行程（火车 / 飞机 / 汽车）</button>`;
+    } else {
+      box.innerHTML = state.legs.map((l) => {
+        const warnDate = !l.date;
+        const warnAmt = !l.amount && !l.fee;
+        const warnRoute = !l.from || !l.to;
+        const needsCheck = warnDate || warnAmt || warnRoute;
+        const codeKey = l.mode === 'plane' ? 'flight' : 'trainNo';
+        const codeVal = l.mode === 'plane' ? (l.flight || l.trainNo || '') : (l.trainNo || '');
+        return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${l.id}">
+          ${needsCheck ? `<span class="badge-check">请核对：${[warnDate && '乘车日期', warnRoute && '起讫站', warnAmt && '金额'].filter(Boolean).join(' / ')}</span>` : ''}
+          <div class="card-row leg-r1">
+            <label class="cf"><span>乘车/乘机日期</span><input data-k="date" type="date" value="${l.date || ''}" class="${warnDate ? 'field-warn' : ''}"></label>
+            <label class="cf"><span>出发地</span><input data-k="from" value="${esc(l.from)}" placeholder="如：凯里南" class="${!l.from ? 'field-warn' : ''}"></label>
+            <div class="arrow-sep">→</div>
+            <label class="cf"><span>到达地</span><input data-k="to" value="${esc(l.to)}" placeholder="如：贵阳北" class="${!l.to ? 'field-warn' : ''}"></label>
+            <div class="card-ops">
+              ${l.fileId ? `<button type="button" class="mini-btn btn-orig" title="在右侧并排对照原票">原票</button>` : ''}
+              <button type="button" class="fx" title="删除此行程">✕</button>
+            </div>
+          </div>
+          <div class="card-row leg-r2">
+            <label class="cf"><span>交通方式</span>
+              <select data-k="mode">${['train', 'plane', 'ship', 'bus', 'car', 'other'].map((m) => `<option value="${m}" ${l.mode === m ? 'selected' : ''}>${MODE_LABEL[m]}</option>`).join('')}</select>
+            </label>
+            <label class="cf"><span>${l.mode === 'plane' ? '航班号' : '车次'}</span><input data-k="${codeKey}" value="${esc(codeVal)}" placeholder="${l.mode === 'plane' ? '如 CA1234' : '如 G2986'}"></label>
+            <label class="cf"><span>席别 / 舱位</span><input data-k="seatClass" value="${esc(l.seatClass)}" placeholder="如：二等座"></label>
+            <label class="cf"><span>票价 (元)</span><input data-k="amount" type="number" step="0.01" value="${l.amount || ''}" class="${warnAmt ? 'field-warn' : ''}"></label>
+            <label class="cf"><span>机建/附加</span><input data-k="fee" type="number" step="0.01" value="${l.fee || ''}" placeholder="0"></label>
+          </div>
+        </div>`;
+      }).join('') +
+        `<button type="button" class="addbtn" id="addLeg">＋ 添加行程（火车 / 飞机 / 汽车）</button>
+         ${state.officialCar ? '<div class="small" style="margin-top:6px">已勾选公务派车：城市间交通费不计入报销总额，仅作审批单行程记录。</div>' : ''}`;
+    }
+    bindCardRows(state.legs, '#addLeg', { mode: 'train', from: '凯里', to: '', trainNo: '', flight: '', seatClass: '二等座', amount: 0, fee: 0 });
   } else if (activeTab === 'lodging') {
-    box.innerHTML = `<div class="leg leg-2 head"><div>酒店</div><div>入住</div><div>离店</div><div>晚数</div><div>金额</div><div>发票日期</div><div></div></div>` +
-      state.lodging.map((l) => `<div class="leg leg-2" data-id="${l.id}">
-        <input data-k="hotel" value="${esc(l.hotel)}"><input data-k="checkIn" type="date" value="${l.checkIn}"><input data-k="checkOut" type="date" value="${l.checkOut}">
-        <input data-k="nights" type="number" value="${l.nights}"><input data-k="amount" type="number" step="0.01" value="${l.amount || ''}"><input data-k="invoiceDate" type="date" value="${l.invoiceDate}"><button class="fx">✕</button></div>`).join('') +
-      `<button class="addbtn" id="addLodging">＋ 添加住宿发票</button>
-       ${calc.lodgingLimit ? `<div class="small" style="margin-top:6px">住宿限额：${calc.nightly} 元/人/天 × ${Math.max(calc.lodgingNights, calc.nights)} 晚 × ${calc.n} 人 = ${yuan(calc.lodgingLimit)} 元${calc.lodgingTotal > calc.lodgingLimit ? `，发票 ${yuan(calc.lodgingTotal)} 元超出 ${yuan(calc.lodgingTotal - calc.lodgingLimit)} 元（自理）` : ''}</div>` : ''}`;
-    bindRows(state.lodging, '#addLodging', { hotel: '', checkIn: '', checkOut: '', nights: '', invoiceDate: '', amount: 0 });
+    if (!state.lodging.length) {
+      box.innerHTML = `<div class="empty">暂无住宿发票。<br>拖入酒店或携程/同程代订住宿发票后自动识别金额与入住晚数。</div>
+        <button type="button" class="addbtn" id="addLodging">＋ 手动添加住宿发票</button>`;
+    } else {
+      box.innerHTML = state.lodging.map((l) => {
+        const warnNights = !(Number(l.nights) > 0);
+        const warnAmt = !(Number(l.amount) > 0);
+        const needsCheck = warnNights || warnAmt;
+        return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${l.id}">
+          ${needsCheck ? `<span class="badge-check">请对照发票备注栏核对：${[warnNights && '住宿晚数（影响限额！）', warnAmt && '发票金额'].filter(Boolean).join(' / ')}</span>` : ''}
+          <div class="card-row lodge-r1">
+            <label class="cf"><span>酒店 / 宾馆名称</span><input data-k="hotel" value="${esc(l.hotel)}" placeholder="酒店名称"></label>
+            <label class="cf"><span>住宿晚数</span><input data-k="nights" type="number" min="1" value="${l.nights || ''}" placeholder="几晚" class="${warnNights ? 'field-warn' : ''}"></label>
+            <label class="cf"><span>发票金额 (元)</span><input data-k="amount" type="number" step="0.01" value="${l.amount || ''}" class="${warnAmt ? 'field-warn' : ''}"></label>
+            <div class="card-ops">
+              ${l.fileId ? `<button type="button" class="mini-btn btn-orig" title="在右侧并排对照原票核对备注栏">原票</button>` : ''}
+              <button type="button" class="fx" title="删除此住宿记录">✕</button>
+            </div>
+          </div>
+          <div class="card-row lodge-r2">
+            <label class="cf"><span>入住日期</span><input data-k="checkIn" type="date" value="${l.checkIn || ''}"></label>
+            <label class="cf"><span>离店日期</span><input data-k="checkOut" type="date" value="${l.checkOut || ''}"></label>
+            <label class="cf"><span>开票日期</span><input data-k="invoiceDate" type="date" value="${l.invoiceDate || ''}"></label>
+          </div>
+        </div>`;
+      }).join('') +
+        `<button type="button" class="addbtn" id="addLodging">＋ 添加住宿发票</button>
+         ${calc.lodgingLimit ? `<div class="small" style="margin-top:6px">住宿限额：${calc.nightly} 元/人/天 × ${calc.isSiesta ? '0.5（午休房）' : `${calc.lodgingNights} 晚`} × ${calc.n} 人 = <b>${yuan(calc.lodgingLimit)} 元</b>${calc.lodgingTotal > calc.lodgingLimit ? `（发票 ${yuan(calc.lodgingTotal)} 元超出 ${yuan(calc.lodgingTotal - calc.lodgingLimit)} 元自理）` : '（在限额内据实报销）'}</div>` : ''}`;
+    }
+    bindCardRows(state.lodging, '#addLodging', { hotel: '', checkIn: state.start || '', checkOut: state.end || '', nights: calc.nights || 1, invoiceDate: state.end || '', amount: 0, cities: [] });
   } else if (activeTab === 'misc') {
-    box.innerHTML = `<div class="leg leg-3 head"><div>项目（如：订票费、保险费）</div><div>金额</div><div>日期</div><div></div><div></div></div>` +
-      state.misc.map((m) => `<div class="leg leg-3" data-id="${m.id}"><input data-k="item" value="${esc(m.item)}"><input data-k="amount" type="number" step="0.01" value="${m.amount || ''}"><input data-k="date" type="date" value="${m.date}"><span></span><button class="fx">✕</button></div>`).join('') +
-      `<button class="addbtn" id="addMisc">＋ 添加其他费用</button><div class="small" style="margin-top:6px">订票费、签转或退票费、交通意外保险费（每人次一份）等凭据报销。</div>`;
-    bindRows(state.misc, '#addMisc', { item: '', amount: 0, date: '' });
+    if (!state.misc.length) {
+      box.innerHTML = `<div class="empty">暂无其他费用。<br>订票费、经批准的退票/签转费、交通意外保险费（每人次限一份）、会务注册费等可在此填报。</div>
+        <button type="button" class="addbtn" id="addMisc">＋ 添加其他费用</button>`;
+    } else {
+      box.innerHTML = state.misc.map((m) => `<div class="card-edit" data-id="${m.id}">
+        <div class="card-row misc-r1">
+          <label class="cf"><span>费用项目名称</span><input data-k="item" value="${esc(m.item)}" placeholder="如：会务费 / 保险费"></label>
+          <label class="cf"><span>金额 (元)</span><input data-k="amount" type="number" step="0.01" value="${m.amount || ''}"></label>
+          <label class="cf"><span>发生日期</span><input data-k="date" type="date" value="${m.date || ''}"></label>
+          <div class="card-ops">
+            ${m.fileId ? `<button type="button" class="mini-btn btn-orig" title="对照原票">原票</button>` : ''}
+            <button type="button" class="fx" title="删除">✕</button>
+          </div>
+        </div>
+      </div>`).join('') +
+        `<button type="button" class="addbtn" id="addMisc">＋ 添加其他费用</button>
+         <div class="small" style="margin-top:6px">提示：伙食补助已按天包干，个人餐饮消费票据一般不计入杂费。</div>`;
+    }
+    bindCardRows(state.misc, '#addMisc', { item: '', amount: 0, date: state.start || '' });
   } else {
-    box.innerHTML = calc.warnings.length ? calc.warnings.map((w) => `<div class="warn ${w.level}">${esc(w.msg)}${w.cite ? `<span class="cite">依据：${esc(w.cite)}</span>` : ''}</div>`).join('') : '<div class="empty">没有核对提示</div>';
+    box.innerHTML = calc.warnings.length
+      ? calc.warnings.map((w) => `<div class="warn ${w.level}"><b>${w.blocking ? '[阻断] ' : ''}</b>${esc(w.msg)}${w.cite ? `<span class="cite">政策依据：${esc(w.cite)}</span>` : ''}</div>`).join('')
+      : '<div class="empty">全部校验通过，暂无异常提示。</div>';
   }
-  box.onscroll = null;
 }
-function bindRows(arr, addSel, blank) {
-  $('tabBody').querySelectorAll('.leg[data-id]').forEach((row) => {
-    const item = arr.find((x) => x.id === row.dataset.id);
-    row.querySelectorAll('[data-k]').forEach((inp) => {
-      inp.addEventListener('input', () => {
+
+function bindCardRows(arr, addSel, blank) {
+  $('tabBody').querySelectorAll('.card-edit[data-id]').forEach((card) => {
+    const item = arr.find((x) => x.id === card.dataset.id);
+    if (!item) return;
+    card.querySelectorAll('[data-k]').forEach((inp) => {
+      const ev = inp.tagName === 'SELECT' ? 'change' : 'input';
+      inp.addEventListener(ev, () => {
+        pushUndo();
         const k = inp.dataset.k;
         item[k] = inp.type === 'number' ? (inp.value === '' ? '' : Number(inp.value)) : inp.value;
-        if (k === 'checkOut' && item.checkOut && (!state.end || item.checkOut > state.end)) { state.end = item.checkOut; syncForm(); }
-        recompute(false);
+        if ((k === 'checkIn' || k === 'checkOut') && item.checkIn && item.checkOut) {
+          const diff = nightsBetween(item.checkIn, item.checkOut);
+          if (diff > 0) {
+            item.nights = diff;
+            const nInp = card.querySelector('[data-k="nights"]');
+            if (nInp) nInp.value = diff;
+          }
+        }
+        // 输入文本/数字时不重建卡片 DOM，避免丢失光标焦点；仅切换交通方式时重建以更新车次/航班标签
+        recompute(true, k === 'mode');
       });
     });
-    row.querySelector('.fx').onclick = () => { const i = arr.indexOf(item); if (i >= 0) arr.splice(i, 1); recompute(); };
+    const origBtn = card.querySelector('.btn-orig');
+    if (origBtn) origBtn.onclick = () => openViewer(item.fileId);
+    card.querySelector('.fx').onclick = () => {
+      pushUndo(true);
+      const i = arr.indexOf(item);
+      if (i >= 0) arr.splice(i, 1);
+      recompute(true);
+    };
   });
   const add = $(addSel.slice(1));
-  if (add) add.onclick = () => { arr.push({ id: uid(), ...blank, date: blank.date ?? state.start }); recompute(); };
+  if (add) {
+    add.onclick = () => {
+      pushUndo(true);
+      arr.push({ id: uid(), ...blank, date: blank.date ?? state.start ?? '' });
+      recompute(true);
+    };
+  }
 }
 
-// MODE_LABEL 统一从 compute.js 导入，不再在本地重复定义
-
+// ---------------- 右侧单据预览 ----------------
 const PAPER = { portrait: [794, 1123], landscape: [1123, 794] };
 function renderDocs() {
-  // 防抖：避免短时间内多次重建 iframe
   if (_renderRAF) cancelAnimationFrame(_renderRAF);
   _renderRAF = requestAnimationFrame(() => { _renderRAF = null; _doRenderDocs(); });
 }
+
 function _doRenderDocs() {
   const tabs = $('docTabs');
-  if (!tabs.children.length) tabs.innerHTML = DOC_LIST.map((d) => `<button data-doc="${d.id}">${d.name}</button>`).join('');
+  if (!tabs.children.length) {
+    tabs.innerHTML = DOC_LIST.map((d) => `<button type="button" data-doc="${d.id}" title="${esc(d.name)}">${esc(d.shortName || d.name)}</button>`).join('');
+  }
   [...tabs.children].forEach((b) => b.classList.toggle('on', b.dataset.doc === activeDoc));
   const doc = DOC_LIST.find((d) => d.id === activeDoc);
-  const pages = renderDoc(activeDoc, state).bodies.length;
+  const rendered = renderDoc(activeDoc, state);
+  const pages = rendered.bodies.length;
   const fr = $('preview');
-  if (!pages) { $('emptyDoc').classList.remove('hidden'); fr.classList.add('hidden'); return; }
-  fr.classList.remove('hidden'); $('emptyDoc').classList.add('hidden');
+  if (!pages) {
+    $('emptyDoc').classList.remove('hidden');
+    fr.classList.add('hidden');
+    return;
+  }
+  fr.classList.remove('hidden');
+  $('emptyDoc').classList.add('hidden');
   const [w, h] = PAPER[doc.orientation];
   const land = doc.orientation === 'landscape';
-  const [pad, padX] = doc.pad || (land ? [38, 38] : [45, 53]);
-  const scale = Math.min(1, ($('previewWrap').clientWidth - 24) / w);
-  const gap = 24;
-  fr.style.width = `${w}px`; fr.style.height = `${h * pages + gap * (pages - 1)}px`;
-  fr.style.transformOrigin = '0 0'; fr.style.transform = `scale(${scale})`;
-  fr.style.left = '12px'; fr.style.top = '12px';
-  const html = toHtml(renderDoc(activeDoc, state)).replace('</head>', `<style>body{margin:0;background:#e6e9ee;display:flex;flex-direction:column;gap:${gap}px;padding:${pad}px ${padX}px}.doc{width:${w - padX * 2}px;min-height:${h - pad * 2}px;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.2);padding:0}</style></head>`);
+  const [pad, padX] = doc.pad || (land ? [32, 32] : [36, 40]);
+  const availW = Math.max(320, $('previewWrap').clientWidth - 24);
+  const scale = Math.min(1, availW / w);
+  const gap = 22;
+  fr.style.width = `${w}px`;
+  fr.style.height = `${h * pages + gap * (pages - 1)}px`;
+  fr.style.transformOrigin = '0 0';
+  fr.style.transform = `scale(${scale})`;
+  fr.style.left = `${Math.max(12, Math.floor(($('previewWrap').clientWidth - w * scale) / 2))}px`;
+  fr.style.top = '12px';
+  const html = toHtml(rendered).replace(
+    '</head>',
+    `<style>body{margin:0;background:#e3e8ef;display:flex;flex-direction:column;gap:${gap}px;padding:0}.doc{width:${w}px;min-height:${h}px;background:#fff;box-shadow:0 2px 10px rgba(15,23,42,.16);padding:${pad}px ${padX}px}</style></head>`
+  );
   fr.srcdoc = html;
-  $('docHint').textContent = `${doc.name} · ${pages} 页 · A4 ${land ? '横向' : '纵向'}`;
+  $('docHint').textContent = `${pages} 页 · A4${land ? '横' : '纵'}`;
+}
+
+// ---------------- 打印与导出（含强阻断校验 + 单文件夹批量导出） ----------------
+function ensureCanExport() {
+  if (calc && calc.canExport) return true;
+  activeTab = 'warnings';
+  renderTab();
+  const reasons = (calc?.blockingErrors || []).map((e, i) => `${i + 1}. ${e.msg}`).join('\n');
+  alert(`当前报销单存在关键问题，暂无法打印或导出：\n\n${reasons}\n\n请按提示补全后再出单。`);
+  return false;
 }
 
 function fileBase(name) {
-  const who = state.travelers.split(/[,，、;；\s]+/)[0] || '出差';
-  return `${who}_${state.start || today()}_${name}`;
+  const who = state.travelers.split(/[,，、;；\s]+/)[0] || '差旅';
+  const dest = (state.destination || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '').slice(0, 8);
+  return `${who}_${state.start || today()}${dest ? '_' + dest : ''}_${name}`;
 }
+
+function getExportableDocs(includeCollage = true) {
+  return DOC_LIST.filter((d) => {
+    if (d.id === 'collage') {
+      if (!includeCollage) return false;
+      return state.files.some((f) => !f.duplicateOf && !f.ignored && f.previewUrl && ['train', 'plane', 'lodging', 'transport-other', 'invoice-other'].includes(f.kind));
+    }
+    return true;
+  });
+}
+
 async function printDocs(ids) {
+  if (!ensureCanExport()) return;
+  setStatus('正在准备打印…');
   for (const id of ids) {
     const doc = DOC_LIST.find((d) => d.id === id);
     const html = toHtml(renderDoc(id, state));
     await window.desk.print(html, doc.orientation);
   }
-  setStatus('已发送到打印机');
+  setStatus('打印指令已发送');
 }
-async function exportDocs(ids) {
-  for (const id of ids) {
-    const doc = DOC_LIST.find((d) => d.id === id);
-    const html = toHtml(renderDoc(id, state));
-    const r = await window.desk.toPdf(html, doc.orientation, fileBase(doc.name) + '.pdf');
-    if (r) setStatus(`已导出：${r}`); else setStatus('已取消导出');
+
+async function exportSingleDoc(id) {
+  if (!ensureCanExport()) return;
+  const doc = DOC_LIST.find((d) => d.id === id);
+  const html = toHtml(renderDoc(id, state));
+  setStatus(`正在生成 ${doc.name} PDF…`);
+  const out = await window.desk.toPdf(html, doc.orientation, `${fileBase(doc.name)}.pdf`);
+  if (out) {
+    setStatus(`已导出：${out}`);
+    showToast(`已导出 ${doc.name}`, '打开所在文件夹', () => window.desk.showItem(out));
+  } else {
+    setStatus('已取消导出');
   }
 }
 
-// ---------------- 其它 ----------------
+async function exportAllDocs() {
+  if (!ensureCanExport()) return;
+  const targets = getExportableDocs(true);
+  const docsPayload = targets.map((d, idx) => ({
+    id: d.id,
+    name: d.name,
+    orientation: d.orientation,
+    fileName: `${String(idx + 1).padStart(2, '0')}_${fileBase(d.name)}.pdf`,
+    html: toHtml(renderDoc(d.id, state)),
+  }));
+  const folderName = fileBase('全套报销单据');
+  setStatus(`正在批量生成 ${docsPayload.length} 份 PDF…`);
+  const res = await window.desk.exportBatch(docsPayload, folderName);
+  if (res && res.dir) {
+    setStatus(`已批量导出 ${res.files.length} 份 PDF 到：${res.dir}`);
+    showToast(`已批量导出 ${res.files.length} 份 PDF 单据`, '打开文件夹', () => window.desk.openPath(res.dir), 6000);
+  } else {
+    setStatus('已取消批量导出');
+  }
+}
+
+// ---------------- 历史记录（财务退单秒改重出） ----------------
+async function refreshHistoryCount() {
+  if (!window.desk?.listRecords) return [];
+  const list = await window.desk.listRecords();
+  const badge = $('nHistory');
+  badge.textContent = list.length;
+  badge.classList.toggle('hidden', list.length === 0);
+  return list;
+}
+
+async function saveCurrentRecord() {
+  if (!window.desk?.saveRecord) return;
+  const who = state.travelers.split(/[,，、;；\s]+/)[0] || '未填姓名';
+  const title = `${who} · ${state.destination || '未填目的地'} · ${state.start || today()}`;
+  const attachments = state.files
+    .filter((f) => f.rawB64)
+    .map((f) => ({ fileId: f.id, name: f.name, b64: f.rawB64 }));
+  const record = {
+    id: state.recordId || '',
+    title,
+    total: calc ? calc.total : 0,
+    manualFields: [...manualFields],
+    state: {
+      ...state,
+      files: state.files.map((f) => ({ ...f, rawB64: '' })),
+    },
+  };
+  const summary = await window.desk.saveRecord(record, attachments);
+  if (summary) {
+    state.recordId = summary.id;
+    await refreshHistoryCount();
+    showToast(`已保存到历史记录：${summary.title}`);
+    setStatus(`已保存记录（${summary.title}）`);
+  }
+}
+
+async function openHistoryDrawer() {
+  const list = await refreshHistoryCount();
+  const body = $('historyList');
+  if (!list.length) {
+    body.innerHTML = '<div class="empty">还没有保存的历史报销记录。<br>点击顶部 <b>「保存记录」</b> 归档后，若财务退单可随时在此一键重新打开修改重出。</div>';
+  } else {
+    body.innerHTML = list.map((r) => `<div class="hist-card" data-id="${esc(r.id)}">
+      <div class="hist-top"><b>${esc(r.title)}</b><span class="hist-amt">¥ ${yuan(r.total)}</span></div>
+      <div class="hist-meta">${esc(r.travelers || '未填人')} · ${esc(r.start || '?')} 至 ${esc(r.end || '?')} · ${r.fileCount || 0} 个票据</div>
+      <div class="hist-meta">保存于 ${esc((r.updatedAt || '').replace('T', ' ').slice(0, 16))}</div>
+      <div class="hist-ops">
+        <button type="button" class="mini-btn primary-lite btn-load-rec">打开修改</button>
+        <button type="button" class="mini-btn danger btn-del-rec">删除</button>
+      </div>
+    </div>`).join('');
+    body.querySelectorAll('.hist-card').forEach((card) => {
+      const id = card.dataset.id;
+      card.querySelector('.btn-load-rec').onclick = () => loadHistoryRecord(id);
+      card.querySelector('.btn-del-rec').onclick = async () => {
+        if (!confirm('确定删除这条历史报销记录及其保存的原票附件吗？')) return;
+        await window.desk.deleteRecord(id);
+        if (state.recordId === id) state.recordId = '';
+        openHistoryDrawer();
+      };
+    });
+  }
+  $('historyOverlay').classList.remove('hidden');
+}
+
+async function loadHistoryRecord(id) {
+  const res = await window.desk.loadRecord(id);
+  if (!res || !res.record) { showToast('记录加载失败'); return; }
+  pushUndo();
+  state = { ...DEFAULT_STATE(), ...res.record.state, recordId: res.record.id };
+  const att = res.attachments || {};
+  for (const f of state.files) {
+    if (att[f.id]) f.rawB64 = att[f.id];
+  }
+  manualFields = new Set(res.record.manualFields || ['destination', 'start', 'end', 'purpose', 'basisDoc']);
+  $('historyOverlay').classList.add('hidden');
+  closeViewer();
+  syncForm();
+  renderFiles();
+  recompute();
+  showToast(`已载入历史记录：${res.record.title}`);
+  setStatus(`正在编辑历史记录：${res.record.title}`);
+}
+
+// ---------------- 常用信息 / 示例 / 新建 ----------------
 function setStatus(t) { $('statusText').textContent = t; }
-const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 function saveProfile() {
   const p = { travelers: state.travelers, level: state.level, department: state.department, filler: state.filler };
-  try { localStorage.setItem('tea.profile', JSON.stringify(p)); setStatus('已记住出差人信息'); } catch (e) { setStatus('记住信息失败：存储空间不足'); }
+  try {
+    localStorage.setItem('tea.profile', JSON.stringify(p));
+    showToast('已记住常用出差人信息，下次打开将自动带出');
+  } catch {
+    showToast('保存失败：本地存储空间不足');
+  }
 }
+
 function loadProfile() {
-  try { const p = JSON.parse(localStorage.getItem('tea.profile') || 'null'); if (p) Object.assign(state, p); } catch (e) { /* ignore */ }
+  try {
+    const p = JSON.parse(localStorage.getItem('tea.profile') || 'null');
+    if (p) Object.assign(state, p);
+  } catch { /* ignore */ }
 }
 
 function loadDemo() {
+  pushUndo();
   const s = DEFAULT_STATE();
   Object.assign(s, {
-    travelers: '张三', level: 'county', department: '教务处', purpose: '参加贵州省职业教育教学改革培训', basisDoc: '关于举办全省职业教育教学改革培训班的通知',
-    destination: '贵州省贵阳市观山湖区', start: '2025-11-20', end: '2025-11-22', filler: '张三', fillDate: '2025-11-24',
+    travelers: '张明',
+    level: 'county',
+    department: '教务处',
+    purpose: '参加贵州省职业教育教学改革专题培训',
+    basisDoc: '关于举办全省职业教育教学改革专题培训班的通知',
+    destination: '贵州省贵阳市观山湖区',
+    start: '2025-11-20',
+    end: '2025-11-22',
+    filler: '张明',
+    fillDate: '2025-11-22',
   });
-  const mk = (kind, name, data, text) => ({ id: uid(), kind, name, size: 0, data, text: text || '', status: 'done', error: '', path: '', pages: 1, ocr: false });
-  s.files.push(mk('train', '去程火车票.jpg', { date: '2025-11-20', trainNo: 'G2986', seatClass: '二等座', from: '凯里南', to: '贵阳北', amount: 63 }, '凯里南 → 贵阳北 G2986 二等座 票价 ¥63.0 2025-11-20'));
-  s.files.push(mk('train', '返程火车票.jpg', { date: '2025-11-22', trainNo: 'G2987', seatClass: '二等座', from: '贵阳北', to: '凯里南', amount: 63 }, '贵阳北 → 凯里南 G2987 二等座 票价 ¥63.0 2025-11-22'));
-  s.files.push(mk('lodging', '住宿发票.pdf', { hotel: '贵阳××酒店', invoiceNo: '12345678', invoiceDate: '2025-11-22', checkIn: '2025-11-20', checkOut: '2025-11-22', nights: 2, amount: 700 }, '住宿费 700.00 2025-11-20 至 2025-11-22'));
-  s.files.push(mk('doc', '培训通知.docx', { title: '关于举办全省职业教育教学改革培训班的通知', start: '2025-11-20', end: '2025-11-22', place: '贵阳', fullBoard: false, isMeeting: true }, ''));
-  for (const f of s.files) mergeFileInto(s, f);
+  const mk = (kind, name, data, text) => ({
+    id: uid(), kind, name, ext: name.split('.').pop(), size: 42000, hash: uid(), bizKey: '',
+    data, text: text || '', status: 'done', error: '', path: '', pages: 1, ocr: false, previewUrl: '', rawB64: '',
+  });
+  s.files.push(mk('train', '去程电子客票_G2986.pdf', { date: '2025-11-20', trainNo: 'G2986', seatClass: '二等座', from: '凯里南', to: '贵阳北', amount: 63, invoiceNo: '25520000000010000001' }, '凯里南站 G2986 贵阳北站 2025年11月20日 08:30开 二等座 票价 ¥63.00'));
+  s.files.push(mk('train', '返程电子客票_G2987.pdf', { date: '2025-11-22', trainNo: 'G2987', seatClass: '二等座', from: '贵阳北', to: '凯里南', amount: 63, invoiceNo: '25520000000010000002' }, '贵阳北站 G2987 凯里南站 2025年11月22日 16:40开 二等座 票价 ¥63.00'));
+  s.files.push(mk('lodging', '贵阳示例酒店住宿发票.pdf', { hotel: '贵阳观山湖示例酒店', invoiceNo: '25520000000020000001', invoiceDate: '2025-11-22', checkIn: '2025-11-20', checkOut: '2025-11-22', nights: 2, amount: 680, cities: ['贵阳'] }, '住宿服务 价税合计 ¥680.00 入离店日期：2025-11-20至2025-11-22 共2晚'));
+  s.files.push(mk('doc', '培训通知.docx', { title: '关于举办全省职业教育教学改革专题培训班的通知', start: '2025-11-20', end: '2025-11-22', place: '贵阳', fullBoard: false, selfBoard: true, isMeeting: true }, '关于举办全省职业教育教学改革专题培训班的通知 费用自理'));
   state = s;
-  syncForm(); renderFiles(); recompute();
-  setStatus('已载入示例数据，可切换右侧标签查看各单据');
+  manualFields = new Set(['destination', 'start', 'end', 'purpose', 'basisDoc', 'fillDate']);
+  for (const f of state.files) mergeFileToEntries(f);
+  closeViewer();
+  showImportNotice([]);
+  syncForm();
+  renderFiles();
+  recompute();
+  showToast('已载入示例报销数据，可切换右侧各单据查看效果');
 }
-function mergeFileInto(s, f) { const keep = state; state = s; mergeFile(f); state = keep; }
 
 function resetAll() {
-  if (state.files.length && !confirm('确定清空全部票据和出差信息吗？')) return;
+  if ((state.files.length || state.legs.length || state.lodging.length || state.misc.length) && !confirm('确定新建空白报销单并清空当前未保存的数据吗？')) {
+    return;
+  }
+  pushUndo();
   const p = { travelers: state.travelers, level: state.level, department: state.department, filler: state.filler };
-  state = DEFAULT_STATE(); Object.assign(state, p);
-  syncForm(); renderFiles(); recompute(); setStatus('已清空');
+  state = DEFAULT_STATE();
+  Object.assign(state, p);
+  manualFields = new Set();
+  closeViewer();
+  showImportNotice([]);
+  syncForm();
+  renderFiles();
+  recompute();
+  setStatus('已新建空白报销单');
 }
 
+// ---------------- 初始化与全局事件 ----------------
 async function init() {
-  bindForm(); loadProfile(); syncForm();
+  bindForm();
+  loadProfile();
+
   const info = window.desk ? await window.desk.info() : null;
-  $('ver').textContent = info ? `v${info.version}` : '';
-  $('policyNote').textContent = '依据：黔东南财行〔2024〕46号《黔东南州州级党政机关差旅费管理办法》· 州内伙食补助80元/天 市内交通30元/天 · 州外100元/天 80元/天';
-  // 拖放
+  if (info) {
+    $('ver').textContent = `v${info.version}`;
+    if (info.platform === 'darwin') document.body.classList.add('platform-mac');
+    else document.body.classList.add('platform-win');
+  }
+
+  $('policyNote').textContent = '依据：黔东南财行〔2024〕46号 · 州内伙食80/市内交通30 · 州外100/80';
+
+  // 自动恢复上次未完成的草稿
+  if (window.desk?.loadDraft) {
+    const draft = await window.desk.loadDraft();
+    if (draft && draft.data && draft.data.state) {
+      const ds = draft.data.state;
+      const hasWork = (ds.files && ds.files.length) || (ds.legs && ds.legs.length) || (ds.lodging && ds.lodging.length) || ds.destination || ds.purpose;
+      if (hasWork) {
+        state = { ...DEFAULT_STATE(), ...ds };
+        manualFields = new Set(draft.data.manualFields || []);
+        setStatus('已自动恢复上次未完成的报销草稿');
+      }
+    }
+  }
+  syncForm();
+  renderFiles();
+  refreshHistoryCount();
+
+  // 拖放 & 剪贴板粘贴截图
   const drop = $('drop');
   ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
   window.addEventListener('dragover', (e) => e.preventDefault());
-  window.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files); });
-  window.addEventListener('paste', (e) => { const fs = e.clipboardData?.files; if (fs && fs.length) { e.preventDefault(); handleFiles(fs); } });
-  $('btnOpen').onclick = async () => { const r = window.desk ? await window.desk.pickFiles() : null; if (r && r.length) handleFiles(r.map((p) => toNativeFile(p))); };
-  document.querySelectorAll('.sub-tabs button').forEach((b) => b.onclick = () => { activeTab = b.dataset.tab; renderTab(); });
-  $('docTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { activeDoc = b.dataset.doc; renderDocs(); } };
-  $('btnPrintDoc').onclick = () => printDocs([activeDoc]);
-  $('btnExportDoc').onclick = () => exportDocs([activeDoc]);
-  $('btnOpenDoc').onclick = () => window.desk?.preview(toHtml(renderDoc(activeDoc, state)), DOC_LIST.find((d) => d.id === activeDoc).orientation, DOC_LIST.find((d) => d.id === activeDoc).name);
-  $('btnPrintAll').onclick = () => printDocs(DOC_LIST.map((d) => d.id));
-  $('btnExportAll').onclick = () => exportDocs(DOC_LIST.map((d) => d.id));
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+  });
+  window.addEventListener('paste', (e) => {
+    const fs = e.clipboardData?.files;
+    if (fs && fs.length) { e.preventDefault(); handleFiles(fs); }
+  });
+
+  // 修复异步文件选择（await Promise.all）
+  const openFilesDialog = async () => {
+    if (!window.desk) return;
+    const paths = await window.desk.pickFiles();
+    if (paths && paths.length) {
+      const files = await Promise.all(paths.map((p) => toNativeFile(p)));
+      handleFiles(files);
+    }
+  };
+
+  $('btnOpen').onclick = openFilesDialog;
+  $('btnCancelImport').onclick = () => { if (importAbortController) importAbortController.abort(); };
+  $('btnHistory').onclick = openHistoryDrawer;
+  $('btnCloseHistory').onclick = () => $('historyOverlay').classList.add('hidden');
+  $('historyOverlay').onclick = (e) => { if (e.target === $('historyOverlay')) $('historyOverlay').classList.add('hidden'); };
+  $('btnSaveRec').onclick = saveCurrentRecord;
+  $('btnUndo').onclick = performUndo;
   $('btnDemo').onclick = loadDemo;
   $('btnReset').onclick = resetAll;
   $('btnSaveProfile').onclick = saveProfile;
-  new ResizeObserver(() => { clearTimeout(window.__rzTO); window.__rzTO = setTimeout(renderDocs, 120); }).observe($('previewWrap'));
+
+  document.querySelectorAll('.sub-tabs button').forEach((b) => {
+    b.onclick = () => { activeTab = b.dataset.tab; renderTab(); };
+  });
+  $('docTabs').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (b) { activeDoc = b.dataset.doc; renderDocs(); }
+  };
+
+  $('btnPrintDoc').onclick = () => printDocs([activeDoc]);
+  $('btnExportDoc').onclick = () => exportSingleDoc(activeDoc);
+  $('btnOpenDoc').onclick = () => {
+    const doc = DOC_LIST.find((d) => d.id === activeDoc);
+    window.desk?.preview(toHtml(renderDoc(activeDoc, state)), doc.orientation, doc.name);
+  };
+  $('btnPrintAll').onclick = () => printDocs(getExportableDocs(false).map((d) => d.id));
+  $('btnExportAll').onclick = exportAllDocs;
+
+  // 原票并排对照视图控制
+  $('btnBackDoc').onclick = closeViewer;
+  $('btnZoomIn').onclick = () => {
+    viewerZoom = Math.min(240, viewerZoom + 20);
+    const f = state.files.find((x) => x.id === activeViewerFileId);
+    if (f) renderViewerImage(f);
+  };
+  $('btnZoomOut').onclick = () => {
+    viewerZoom = Math.max(40, viewerZoom - 20);
+    const f = state.files.find((x) => x.id === activeViewerFileId);
+    if (f) renderViewerImage(f);
+  };
+  $('btnRotate').onclick = () => {
+    viewerRotation = (viewerRotation + 90) % 360;
+    const f = state.files.find((x) => x.id === activeViewerFileId);
+    if (f) renderViewerImage(f);
+  };
+  $('btnToggleRawText').onclick = () => {
+    const raw = $('viewerRawText');
+    const img = $('viewerImgWrap');
+    const showRaw = raw.classList.contains('hidden');
+    raw.classList.toggle('hidden', !showRaw);
+    img.classList.toggle('hidden', showRaw);
+  };
+
+  // 原生菜单快捷键绑定
+  if (window.desk?.onMenuAction) {
+    window.desk.onMenuAction((action) => {
+      if (action === 'open-files') openFilesDialog();
+      else if (action === 'new-trip') resetAll();
+      else if (action === 'save-record') saveCurrentRecord();
+      else if (action === 'open-history') openHistoryDrawer();
+      else if (action === 'print-all') printDocs(getExportableDocs(false).map((d) => d.id));
+      else if (action === 'export-all') exportAllDocs();
+      else if (action === 'undo') performUndo();
+      else if (action === 'load-demo') loadDemo();
+    });
+  }
+
+  new ResizeObserver(() => {
+    clearTimeout(window.__rzTO);
+    window.__rzTO = setTimeout(() => { if (!activeViewerFileId) renderDocs(); }, 100);
+  }).observe($('previewWrap'));
+
   recompute();
-  if (location.hash === '#demo') loadDemo();
 }
+
 init();
