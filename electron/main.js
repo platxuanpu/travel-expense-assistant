@@ -81,10 +81,12 @@ function createMainWindow() {
 const docWindows = new Set();
 
 async function renderHtmlToPdf(html, { landscape = false } = {}) {
+  const tmpFile = path.join(app.getPath('temp'), `tea-pdf-${Date.now()}.html`);
+  fs.writeFileSync(tmpFile, html, 'utf-8');
   const win = new BrowserWindow({ show: false, width: 1200, height: 900, webPreferences: { offscreen: false } });
   try {
-    await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
-    await new Promise((r) => setTimeout(r, 300));
+    await win.loadFile(tmpFile);
+    await new Promise((r) => setTimeout(r, 400));
     const pdf = await win.webContents.printToPDF({
       pageSize: 'A4',
       landscape,
@@ -95,10 +97,17 @@ async function renderHtmlToPdf(html, { landscape = false } = {}) {
     return pdf;
   } finally {
     win.destroy();
+    try { fs.unlinkSync(tmpFile); } catch (e) { /* ignore */ }
   }
 }
 
 function openDocWindow(html, { landscape = false, title = '文档预览' } = {}) {
+  const toolbar = `<div id="tb" style="position:fixed;right:16px;top:12px;z-index:9;display:flex;gap:8px;font:13px -apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+    <button onclick="docWin.print()" style="padding:6px 12px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;cursor:pointer">🖨 打印</button>
+    <button onclick="docWin.exportPdf(document.documentElement.outerHTML,'${landscape ? 'landscape' : 'portrait'}',${JSON.stringify(title)}.pdf)" style="padding:6px 12px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;cursor:pointer">⬇ 导出 PDF</button>
+    <style>@media print{#tb{display:none}} body{background:#e9edf2}</style></div>`;
+  const tmpFile = path.join(app.getPath('temp'), `tea-view-${Date.now()}.html`);
+  fs.writeFileSync(tmpFile, html.replace('</body>', toolbar + '</body>'), 'utf-8');
   const win = new BrowserWindow({
     width: 1200,
     height: 920,
@@ -109,12 +118,8 @@ function openDocWindow(html, { landscape = false, title = '文档预览' } = {})
     webPreferences: { preload: path.join(__dirname, 'docPreload.js'), contextIsolation: true, nodeIntegration: false },
   });
   docWindows.add(win);
-  win.on('closed', () => docWindows.delete(win));
-  const toolbar = `<div id="tb" style="position:fixed;right:16px;top:12px;z-index:9;display:flex;gap:8px;font:13px -apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
-    <button onclick="docWin.print()" style="padding:6px 12px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;cursor:pointer">🖨 打印</button>
-    <button onclick="docWin.exportPdf(document.documentElement.outerHTML,'${landscape ? 'landscape' : 'portrait'}',${JSON.stringify(title)}.pdf)" style="padding:6px 12px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;cursor:pointer">⬇ 导出 PDF</button>
-    <style>@media print{#tb{display:none}} body{background:#e9edf2}</style></div>`;
-  win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html.replace('</body>', toolbar + '</body>')));
+  win.on('closed', () => { docWindows.delete(win); try { fs.unlinkSync(tmpFile); } catch (e) { /* ignore */ } });
+  win.loadFile(tmpFile);
   return win;
 }
 

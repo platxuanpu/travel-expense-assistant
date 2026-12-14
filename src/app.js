@@ -2,13 +2,23 @@
 // 主界面逻辑：拖入票据 → OCR/解析 → 自动填表 → 实时生成单据
 // ============================================================
 import { processFile, fmtDateCN, KIND_LABEL, normalizeText } from './parse.js';
-import { compute } from './compute.js';
+import { compute, MODE_LABEL } from './compute.js';
 import { renderDoc, toHtml, DOC_LIST, yuan } from './forms.js';
 import { RULES, locate, mealRate, transitRate, isWestThree, levelLabel, GUIZHOU_CITIES, QDN_COUNTIES } from './rules.js';
 
 const $ = (id) => document.getElementById(id);
 const today = () => new Date().toISOString().slice(0, 10);
 const uid = () => Math.random().toString(36).slice(2, 9);
+
+// 将 Electron 对话框选取的文件路径包装成真正的 File 对象，兼容 OCR（createImageBitmap）
+async function toNativeFile(filePath) {
+  const name = filePath.split(/[\\/]/).pop();
+  const b64 = await window.desk.readFile(filePath);
+  const binStr = atob(b64);
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+  return new File([bytes.buffer], name, { type: '' });
+}
 
 const DEFAULT_STATE = () => ({
   travelers: '', level: 'county', department: '', purpose: '', basisDoc: '', destination: '', scopeOverride: 'auto',
@@ -51,7 +61,6 @@ function bindForm() {
       const v = el.type === 'checkbox' ? el.checked : el.value;
       setField(k, v);
     });
-    el.addEventListener('change', () => { if (el.type !== 'checkbox') setField(k, el.value); });
   }
   for (const [id, key] of [['fMealDays', 'mealDays'], ['fTransitDays', 'transitDays']]) {
     $(id).addEventListener('input', () => { state[key] = $(id).value === '' ? null : Math.max(0, Number($(id).value) || 0); recompute(false); });
@@ -59,6 +68,7 @@ function bindForm() {
 }
 function setField(k, v) {
   state[k] = v;
+  // 自动修正：结束日期不早于开始日期
   if (k === 'start' || k === 'end') {
     if (k === 'end' && state.start && state.end && state.end < state.start) state.start = state.end, $(F.start).value = state.end;
     if (k === 'start' && state.start && state.end && state.end < state.start) state.end = state.start, $(F.end).value = state.start;
@@ -205,7 +215,19 @@ function removeFile(f) {
 }
 
 // ---------------- 计算 & 渲染 ----------------
+let _recompRAF = null, _renderRAF = null;
 function recompute(renderDocsFlag = true) {
+  // 防止同一帧内多次重算
+  if (_recompRAF) cancelAnimationFrame(_recompRAF);
+  _recompRAF = requestAnimationFrame(() => { _recompRAF = null; _doRecompute(renderDocsFlag); });
+}
+function _doRecompute(renderDocsFlag) {
+  // 输入校验：修正非法值
+  if (Number(state.homeVisitDays) < 0) state.homeVisitDays = 0;
+  if (state.officialCar && state.carType === 'bus') state.carType = 'own'; // 公务派车和长途客车互斥
+  for (const l of state.legs) { if (Number(l.amount) < 0) l.amount = 0; if (Number(l.fee) < 0) l.fee = 0; }
+  for (const l of state.lodging) { if (Number(l.amount) < 0) l.amount = 0; if (Number(l.nights) < 0) l.nights = 0; }
+  for (const m of state.misc) { if (Number(m.amount) < 0) m.amount = 0; }
   calc = compute(state);
   $('fDays').value = calc.days || '';
   $('fMealDays').placeholder = calc.days ? `自动：${calc.days} 天` : '';
@@ -274,11 +296,15 @@ function bindRows(arr, addSel, blank) {
   if (add) add.onclick = () => { arr.push({ id: uid(), ...blank, date: blank.date ?? state.start }); recompute(); };
 }
 
-const MODE_LABEL = { train: '火车', plane: '飞机', ship: '轮船', bus: '长途汽车', car: '汽车', other: '其他' };
+// MODE_LABEL 统一从 compute.js 导入，不再在本地重复定义
 
-// ---------------- 单据预览 / 导出 ----------------
 const PAPER = { portrait: [794, 1123], landscape: [1123, 794] };
 function renderDocs() {
+  // 防抖：避免短时间内多次重建 iframe
+  if (_renderRAF) cancelAnimationFrame(_renderRAF);
+  _renderRAF = requestAnimationFrame(() => { _renderRAF = null; _doRenderDocs(); });
+}
+function _doRenderDocs() {
   const tabs = $('docTabs');
   if (!tabs.children.length) tabs.innerHTML = DOC_LIST.map((d) => `<button data-doc="${d.id}">${d.name}</button>`).join('');
   [...tabs.children].forEach((b) => b.classList.toggle('on', b.dataset.doc === activeDoc));
@@ -327,8 +353,7 @@ const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').
 
 function saveProfile() {
   const p = { travelers: state.travelers, level: state.level, department: state.department, filler: state.filler };
-  localStorage.setItem('tea.profile', JSON.stringify(p));
-  setStatus('已记住出差人信息');
+  try { localStorage.setItem('tea.profile', JSON.stringify(p)); setStatus('已记住出差人信息'); } catch (e) { setStatus('记住信息失败：存储空间不足'); }
 }
 function loadProfile() {
   try { const p = JSON.parse(localStorage.getItem('tea.profile') || 'null'); if (p) Object.assign(state, p); } catch (e) { /* ignore */ }
@@ -371,7 +396,7 @@ async function init() {
   window.addEventListener('dragover', (e) => e.preventDefault());
   window.addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files); });
   window.addEventListener('paste', (e) => { const fs = e.clipboardData?.files; if (fs && fs.length) { e.preventDefault(); handleFiles(fs); } });
-  $('btnOpen').onclick = async () => { const r = window.desk ? await window.desk.pickFiles() : null; if (r && r.length) handleFiles(r.map((p) => ({ name: p.split(/[\\/]/).pop(), path: p, size: 0, arrayBuffer: async () => { const b = await window.desk.readFile(p); return Uint8Array.from(atob(b), (c) => c.charCodeAt(0)).buffer; }, text: async () => new TextDecoder().decode(Uint8Array.from(atob(await window.desk.readFile(p)), (c) => c.charCodeAt(0))) }))); };
+  $('btnOpen').onclick = async () => { const r = window.desk ? await window.desk.pickFiles() : null; if (r && r.length) handleFiles(r.map((p) => toNativeFile(p))); };
   document.querySelectorAll('.sub-tabs button').forEach((b) => b.onclick = () => { activeTab = b.dataset.tab; renderTab(); });
   $('docTabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { activeDoc = b.dataset.doc; renderDocs(); } };
   $('btnPrintDoc').onclick = () => printDocs([activeDoc]);
@@ -382,7 +407,7 @@ async function init() {
   $('btnDemo').onclick = loadDemo;
   $('btnReset').onclick = resetAll;
   $('btnSaveProfile').onclick = saveProfile;
-  new ResizeObserver(() => { clearTimeout(window.__rz); window.__rz = setTimeout(renderDocs, 120); }).observe($('previewWrap'));
+  new ResizeObserver(() => { clearTimeout(window.__rzTO); window.__rzTO = setTimeout(renderDocs, 120); }).observe($('previewWrap'));
   recompute();
   if (location.hash === '#demo') loadDemo();
 }

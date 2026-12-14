@@ -19,9 +19,16 @@ const copies = [
   ['node_modules/@tesseract.js-data/chi_sim/4.0.0_best_int/chi_sim.traineddata.gz', 'tesseract/chi_sim.traineddata.gz'],
   ['node_modules/pdfjs-dist/build/pdf.min.mjs', 'pdfjs/pdf.min.mjs'],
   ['node_modules/pdfjs-dist/build/pdf.worker.min.mjs', 'pdfjs/pdf.worker.min.mjs'],
+  ['node_modules/fflate/umd/index.js', 'fflate.js'],
 ];
 
 for (const [src, dst] of copies) {
-  fs.copyFileSync(path.join(root, src), path.join(vendor, dst));
+  const srcPath = path.join(root, src);
+  const dstPath = path.join(vendor, dst);
+  if (!fs.existsSync(srcPath)) {
+    console.warn('WARNING: source not found, skipping:', src);
+    continue;
+  }
+  fs.copyFileSync(srcPath, dstPath);
   console.log('vendored', dst);
 }

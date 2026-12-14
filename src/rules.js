@@ -270,7 +270,7 @@ export function locate(destination, officialCar = false) {
     let area = entry && entry.areas.find((a) => (a.match || []).some((m) => d.includes(m)));
     if (!area) area = entry && entry.areas.find((a) => a.default);
     if (!area && entry) area = entry.areas[0];
-    return { scope: 'outProvince', province: pname, areaName: area ? area.name : '', lodging: area ? area.std : null, inState: false };
+    return { scope: 'outProvince', province: prov, areaName: area ? area.name : '', lodging: area ? area.std : null, inState: false };
   }
   // 省内市州城市名直接出现（如"都匀""遵义"）
   const gzCity = GUIZHOU_CITIES.find((c) => d.includes(c));

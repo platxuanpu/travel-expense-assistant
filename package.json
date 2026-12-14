@@ -1,7 +1,7 @@
 {
   "name": "travel-expense-assistant",
   "productName": "差旅报销助手",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "黔东南理工职业学院 差旅报销单据自动填写工具（离线单机版）",
   "main": "electron/main.js",
   "author": {

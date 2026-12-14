@@ -134,16 +134,26 @@ export function detailForm(state) {
   const GRID = [401, 401, 401, 490, 480, 657, 621, 599, 579, 983, 595, 624, 579, 729, 867, 1119, 583, 632];
   const colW = GRID.map((w) => `${(w / DXA).toFixed(3)}cm`).join('" /><col style="width:');
   const rowH = (dxa) => `height:${(dxa / DXA).toFixed(2)}cm`;
-  const emptyRow = () => `<tr class="dr" style="${rowH(379)}">${'<td></td>'.repeat(16)}<td></td></tr>`;
+  const emptyRow = () => `<tr class="dr" style="${rowH(379)}">${'<td></td>'.repeat(18)}</tr>`;
 
-  // 住宿费按晚分摊（超限额按比例缩减）
+  // 住宿费按晚分摊（超限额按比例缩减），最后一天用减法补足避免浮点累积误差
   const lodgingByNight = {};
   const nights = c.nights || 0;
   for (const l of state.lodging) {
     const amt = Number(l.amount) || 0;
     const ln = Number(l.nights) || nights || 1;
     let d = l.checkIn || state.start;
-    for (let i = 0; i < ln; i++) { lodgingByNight[d] = (lodgingByNight[d] || 0) + amt / ln; d = isoAdd(d, 1); }
+    const perNight = Math.round(amt * 100 / ln) / 100; // 每天保留两位小数
+    let sum = 0;
+    for (let i = 0; i < ln - 1; i++) {
+      lodgingByNight[d] = (lodgingByNight[d] || 0) + perNight;
+      sum += perNight;
+      d = isoAdd(d, 1);
+    }
+    // 最后一天：用总金额减前面天数之和，消除浮点误差
+    if (ln > 0) {
+      lodgingByNight[d] = (lodgingByNight[d] || 0) + (amt - sum);
+    }
   }
   const lodgingScale = c.lodgingTotal > 0 ? c.lodgingClaim / c.lodgingTotal : 1;
   const rows = [];

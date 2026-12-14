@@ -26,11 +26,13 @@ export function compute(state) {
   const loc = locate(state.destination);
   const scope = state.scopeOverride && state.scopeOverride !== 'auto' ? state.scopeOverride : loc.scope;
   const inState = scope === 'inState' || scope === 'kailiCity';
-  const destText = `${state.destination || ''}${loc.province || ''}`;
+  const destText = `${state.destination || ''}${loc.province ? loc.province : (state.destination || '')}`;
   const mRate = inState ? MEAL.inState : isWestThree(destText) ? MEAL.westThree : MEAL.outState;
   const tRate = inState ? TRANSIT.inState : TRANSIT.outState;
-  const mealDays = Math.max(0, Math.min(days, Number(state.mealDays ?? days) || 0));
-  const transitDays = Math.max(0, Math.min(days, Number(state.transitDays ?? days) || 0));
+  const homeVisitDays = Math.max(0, Number(state.homeVisitDays || 0));
+  // 回家省亲天数从补助天数中扣除
+  const mealDays = Math.max(0, Math.min(days, (Number(state.mealDays ?? days) || 0) - homeVisitDays));
+  const transitDays = Math.max(0, Math.min(days, (Number(state.transitDays ?? days) || 0) - homeVisitDays));
   const lvIdx = levelIndex(state.level);
 
   const meal = mealDays * mRate * n;
@@ -86,6 +88,9 @@ export function compute(state) {
     }
     if (l.mode === 'plane' && Number(l.fee) > 0) W('ok', `民航发展基金、燃油附加费 ${Number(l.fee).toFixed(2)} 元凭据报销。`, RULES.planeFees);
   }
+  // 交通意外保险检查：每人次限一份
+  const insuranceInvoices = (state.files || []).filter((f) => /保险/.test(f.name || '') || /保险/.test(f.text || ''));
+  if (insuranceInvoices.length > n) W('warn', `交通意外保险票据 ${insuranceInvoices.length} 份，超过出差人数 ${n} 人（每人次限购一份），请核实。`, RULES.insurance);
   for (const l of lodging) {
     if (l.invoiceDate) {
       const age = (Date.now() - new Date(l.invoiceDate)) / 86400000;
@@ -95,7 +100,12 @@ export function compute(state) {
   if (docFiles.length === 0) W('info', '未识别到出差文件/通知/邀请函：差旅费报账应附相关文件、通知、差旅审批单等。', RULES.attachDoc);
   if (n > 1) W('info', `${n} 人一起出差使用一张报销单：须将每个人的姓名都填上，内容填写齐全，并有负责人签章。`, RULES.inkAndNames);
   if (state.meetingFullBoard) W('info', '举办单位统一安排食宿：会议/培训期间执行会议费、培训费制度，仅报销往返途中发生的城市间交通费、伙食补助费和市内交通费（补助天数已默认按往返 2 天计算，可修改）。', RULES.meeting);
-  if (Number(state.homeVisitDays) > 0) W('info', `回家省亲办事 ${state.homeVisitDays} 天：伙食补助费和市内交通费按扣除该天数后报销。`, RULES.homeVisit);
+  if (homeVisitDays > 0) W('info', `回家省亲办事 ${homeVisitDays} 天：已从伙食补助费与市内交通费天数中扣除（原伙食补助 ${mealDays + homeVisitDays} 天 → 报销 ${mealDays} 天，市内交通 ${transitDays + homeVisitDays} 天 → 报销 ${transitDays} 天）。`, RULES.homeVisit);
+  // 午休房：当天往返且公务超半天 → 住宿限额一半额度
+  if (days === 1 && lodgingTotal > 0) {
+    const siestaLimit = nightly ? Math.floor(nightly / 2) * n : null;
+    if (siestaLimit) W('info', `当天往返出差且公务超半天，午休房费用限额 ${siestaLimit} 元（住宿标准的一半），凭发票据实报销。`, RULES.siesta);
+  }
   if (total >= 5000) W('info', `报销总额 ${total.toFixed(2)} 元 ≥ 0.5 万元：需部门负责人和分管业务院领导审核签署意见后报计划财务部审核报销。`, RULES.approvalLevel);
   else W('info', `报销总额 ${total.toFixed(2)} 元 < 0.5 万元：由部门负责人审核签署意见后报计划财务部审核报销。`, RULES.approvalLevel);
   if (state.end && state.end > new Date().toISOString().slice(0, 10)) W('info', '出差结束日期晚于今天，请确认日期。', '');
@@ -139,7 +149,7 @@ export function compute(state) {
   }
 
   return {
-    n, days, loc, scope, scopeName, mRate, tRate, mealDays, transitDays, meal, transit, transport, legSum,
+    n, days, loc, scope, scopeName, mRate, tRate, mealDays, transitDays, homeVisitDays, meal, transit, transport, legSum,
     lodgingTotal, lodgingClaim, lodgingLimit, nightly, nights, lodgingNights, miscTotal, total,
     invoiceCount: invoiceFiles.length, invoiceFiles, docFiles, warnings, items,
   };

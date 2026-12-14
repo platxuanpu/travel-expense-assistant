@@ -109,8 +109,11 @@ export function classify(text, fileName = '') {
   const hasAmount = /¥\s*\d|\d\s*元|(?:价税合计|合计|票价|金额|基金|附加费)[^\d¥]{0,14}\d/.test(t);
 
   if (/\.(docx?|txt)$/i.test(fn) || /通知|邀请函|培训|会议/.test(fn)) return { kind: 'doc', scores: s };
+  // 火车票：优先车次 + 铁路特征
   if (s.train >= 3 && s.train >= s.plane) return { kind: 'train', scores: s };
-  if (s.plane >= 3 && s.plane > s.train) return { kind: 'plane', scores: s };
+  // 机票：航空/航班特征优先，防止发票关键词干扰
+  if (s.plane >= 3 && s.plane > s.train && (s.plane > s.invoice || /航班|航空|乘机|行程单/.test(t))) return { kind: 'plane', scores: s };
+  // 住宿发票：住宿 + 发票双重确认
   if (s.lodging >= 2 && (s.invoice >= 2 || /住宿/.test(t))) return { kind: 'lodging', scores: s };
   if (s.transportOther >= 1 && hasAmount) return { kind: 'transport-other', scores: s };
   if (s.invoice >= 2 && hasAmount) return { kind: 'invoice-other', scores: s };
@@ -389,10 +392,18 @@ export async function renderPdfPage(pdf, pageNo, scale = 2.2) {
 export async function docxText(bytes) {
   const { unzipSync, strFromU8 } = window.fflate;
   const files = unzipSync(new Uint8Array(bytes));
-  const xml = files['word/document.xml'] ? strFromU8(files['word/document.xml']) : '';
-  return xml
+  // 收集 document.xml 和可能的内嵌文本
+  let txt = '';
+  for (const [name, data] of Object.entries(files)) {
+    if (name === 'word/document.xml' || (name.startsWith('word/') && name.endsWith('.xml'))) {
+      txt += strFromU8(data) + '\n';
+    }
+  }
+  if (!txt) txt = files['word/document.xml'] ? strFromU8(files['word/document.xml']) : '';
+  return txt
     .replace(/<w:tab\/>/g, '\t')
     .replace(/<\/w:p>/g, '\n')
+    .replace(/<\/w:tr>/g, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
 }
@@ -434,7 +445,8 @@ export async function processFile(file, { onProgress } = {}) {
       result.error = '未能识别到文字内容';
     }
   } catch (e) {
-    result.error = '解析失败：' + (e && e.message ? e.message : e);
+    console.error('processFile error:', e, 'file:', name);
+    result.error = '解析失败：' + (e && e.message ? e.message : String(e));
   }
   return result;
 }
