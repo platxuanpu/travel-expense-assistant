@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' app: data: blob:; worker-src 'self' app: blob:; connect-src 'self' app: data: blob:; font-src 'self' app: data:">
+<title>差旅报销助手</title>
+<link rel="stylesheet" href="styles.css">
+<script src="vendor/tesseract/tesseract.min.js"></script>
+<script src="vendor/fflate.js"></script>
+</head>
+<body>
+<header id="topbar">
+  <div class="brand"><span class="logo">✈</span><b>差旅报销助手</b><span class="ver" id="ver"></span></div>
+  <div class="toolbar">
+    <button id="btnOpen" class="ghost">📂 添加票据文件</button>
+    <button id="btnDemo" class="ghost" title="载入示例数据体验流程">示例数据</button>
+    <button id="btnReset" class="ghost danger">清空</button>
+    <span class="sep"></span>
+    <button id="btnPrintAll" class="primary">🖨 打印全部单据</button>
+    <button id="btnExportAll" class="primary">⬇ 导出全部 PDF</button>
+  </div>
+</header>
+
+<main id="layout">
+  <!-- 左：出差信息 -->
+  <aside id="left" class="panel">
+    <div class="panel-title">一、出差信息</div>
+    <div class="form">
+      <label><span>出差人（多人用逗号分隔）</span><input id="fTravelers" placeholder="张三, 李四"></label>
+      <div class="grid2">
+        <label><span>职级</span>
+          <select id="fLevel">
+            <option value="county">县级及以下</option>
+            <option value="prefecture">州级（厅局级）</option>
+            <option value="provincial">省级</option>
+          </select></label>
+        <label><span>部门</span><input id="fDepartment" placeholder="如：教务处"></label>
+      </div>
+      <label><span>出差事由</span><input id="fPurpose" placeholder="如：参加××培训"></label>
+      <label><span>出差依据文件 / 通知 / 邀请函</span><input id="fBasisDoc" placeholder="自动从文件识别，可修改"></label>
+      <label><span>出差目的地（省 / 市 / 县 / 区）</span><input id="fDestination" placeholder="如：贵州省贵阳市观山湖区"></label>
+      <div class="grid2">
+        <label><span>区域判定</span>
+          <select id="fScope">
+            <option value="auto">自动判定</option>
+            <option value="inState">州内</option>
+            <option value="inProvince">州外·省内</option>
+            <option value="outProvince">州外·省外</option>
+          </select></label>
+        <label><span>填单人</span><input id="fFiller" placeholder="默认第一位出差人"></label>
+      </div>
+      <div class="grid3">
+        <label><span>开始日期</span><input type="date" id="fStart"></label>
+        <label><span>结束日期</span><input type="date" id="fEnd"></label>
+        <label><span>天数</span><input id="fDays" disabled></label>
+      </div>
+      <div class="grid3">
+        <label><span>伙食补助天数</span><input type="number" id="fMealDays" min="0"></label>
+        <label><span>市内交通天数</span><input type="number" id="fTransitDays" min="0"></label>
+        <label><span>回家省亲天数</span><input type="number" id="fHomeVisit" min="0" value="0"></label>
+      </div>
+      <div class="checks">
+        <label class="chk"><input type="checkbox" id="fOfficialCar"> 公务派车 / 单位车辆</label>
+        <label class="chk"><input type="checkbox" id="fMeeting"> 会议培训统一安排食宿</label>
+      </div>
+      <label id="carTypeWrap" class="hidden"><span>用车类型</span>
+        <select id="fCarType">
+          <option value="own">本单位车辆</option>
+          <option value="other">其他单位车辆</option>
+          <option value="charter">公务租车</option>
+        </select></label>
+      <div class="grid2">
+        <label><span>填单日期</span><input type="date" id="fFillDate"></label>
+        <label><span>备注</span><input id="fNotes"></label>
+      </div>
+    </div>
+    <div id="scopeInfo" class="scope-info"></div>
+    <div id="totals" class="totals"></div>
+    <button id="btnSaveProfile" class="ghost wide">记住出差人信息</button>
+  </aside>
+
+  <!-- 中：票据 -->
+  <section id="mid" class="panel">
+    <div class="panel-title">二、票据与文件
+      <span class="hint">把车票 / 机票 / 住宿发票 / 通知文件拖到下面，或截图拖入</span>
+    </div>
+    <div id="drop">
+      <div class="dz-inner">
+        <div class="dz-icon">📥</div>
+        <div class="dz-text"><b>拖放全部票据到此处</b><br><span class="small">支持 PDF / JPG / PNG / DOCX / TXT；扫描件与照片自动文字识别（OCR），本机完成，不上传</span></div>
+        <div id="progress" class="progress hidden"><div class="bar"><i id="progressBar"></i></div><span id="progressText"></span></div>
+      </div>
+    </div>
+    <div id="fileList" class="files"></div>
+    <div class="sub-tabs">
+      <button data-tab="legs" class="on">行程 <em id="nLegs">0</em></button>
+      <button data-tab="lodging">住宿 <em id="nLodging">0</em></button>
+      <button data-tab="misc">其他费用 <em id="nMisc">0</em></button>
+      <button data-tab="warnings">核对提示 <em id="nWarn">0</em></button>
+    </div>
+    <div id="tabBody" class="tab-body"></div>
+  </section>
+
+  <!-- 右：单据预览 -->
+  <section id="right" class="panel">
+    <div class="panel-title">三、报销单据（随填随生成）</div>
+    <div class="doc-tabs" id="docTabs"></div>
+    <div class="doc-tools">
+      <span id="docHint" class="small"></span>
+      <span class="grow"></span>
+      <button id="btnPrintDoc" class="ghost">🖨 打印</button>
+      <button id="btnExportDoc" class="ghost">⬇ 导出 PDF</button>
+      <button id="btnOpenDoc" class="ghost">单独窗口</button>
+    </div>
+    <div id="previewWrap"><iframe id="preview" title="预览"></iframe><div id="emptyDoc" class="empty-doc hidden">暂无单据</div></div>
+  </section>
+</main>
+
+<footer id="statusbar"><span id="statusText">就绪</span><span class="grow"></span><span id="policyNote" class="small"></span></footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

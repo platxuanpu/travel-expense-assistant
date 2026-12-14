@@ -1,0 +1,91 @@
+{
+  "name": "travel-expense-assistant",
+  "productName": "差旅报销助手",
+  "version": "1.0.0",
+  "description": "黔东南理工职业学院 差旅报销单据自动填写工具（离线单机版）",
+  "main": "electron/main.js",
+  "author": {
+    "name": "platxuanpu"
+  },
+  "license": "MIT",
+  "private": false,
+  "scripts": {
+    "start": "electron .",
+    "postinstall": "node scripts/vendor.js",
+    "dist:mac": "electron-builder --mac --arm64 --x64",
+    "dist:win": "electron-builder --win --x64",
+    "dist": "electron-builder --mac --arm64 --x64 --win --x64"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "dependencies": {
+    "tesseract.js": "^5.1.1",
+    "pdfjs-dist": "^4.9.119",
+    "@tesseract.js-data/chi_sim": "^1.0.0"
+  },
+  "build": {
+    "appId": "edu.qdnst.travel",
+    "productName": "差旅报销助手",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**",
+      "src/**",
+      "package.json"
+    ],
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.finance",
+      "hardenedRuntime": false,
+      "identity": null
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "perMachine": false,
+      "createDesktopShortcut": true
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/platxuanpu/travel-expense-assistant.git"
+  },
+  "bugs": {
+    "url": "https://github.com/platxuanpu/travel-expense-assistant/issues"
+  },
+  "homepage": "https://github.com/platxuanpu/travel-expense-assistant#readme",
+  "keywords": [
+    "差旅报销",
+    "travel-expense",
+    "electron",
+    "ocr",
+    "tesseract"
+  ]
+}
