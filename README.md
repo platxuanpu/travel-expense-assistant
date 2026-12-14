@@ -25,14 +25,14 @@
 
 | 平台 | 文件 |
 |---|---|
-| macOS（Apple 芯片） | `差旅报销助手-x.y.z-arm64.dmg` |
-| macOS（Intel） | `差旅报销助手-x.y.z.dmg` |
-| Windows（安装版） | `差旅报销助手 Setup x.y.z.exe` |
-| Windows（免安装） | `差旅报销助手 x.y.z.exe` |
+| macOS（Apple 芯片） | `TravelExpenseAssistant-x.y.z-mac-arm64.dmg` |
+| macOS（Intel） | `TravelExpenseAssistant-x.y.z-mac-x64.dmg` |
+| Windows（安装版） | `TravelExpenseAssistant-x.y.z-win-setup.exe` |
+| Windows（免安装） | `TravelExpenseAssistant-x.y.z-win-portable.exe` |
 
-- macOS：打开 `差旅报销助手-1.0.0-arm64.dmg`（Apple 芯片）或 `差旅报销助手-1.0.0.dmg`（Intel），把应用拖到"应用程序"。
+- macOS：打开 `TravelExpenseAssistant-1.0.0-mac-arm64.dmg`（Apple 芯片）或 `TravelExpenseAssistant-1.0.0-mac-x64.dmg`（Intel），把应用拖到"应用程序"。
   首次打开若提示"无法验证开发者"，在应用上右键 → 打开，或"系统设置 → 隐私与安全性"中允许。
-- Windows：运行 `release/差旅报销助手 Setup 1.0.0.exe` 安装；或直接双击 `差旅报销助手 1.0.0.exe`（免安装绿色版）。
+- Windows：运行 `TravelExpenseAssistant-1.0.0-win-setup.exe` 安装；或直接双击 `TravelExpenseAssistant-1.0.0-win-portable.exe`（免安装绿色版）。
   若 SmartScreen 提示，点"更多信息 → 仍要运行"。
 
 软件不依赖任何其他环境，文字识别（OCR）、PDF 解析全部在本机离线完成，票据不会上传。
