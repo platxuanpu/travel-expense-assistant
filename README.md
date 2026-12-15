@@ -42,13 +42,17 @@
 
 | 平台 | 安装包命名格式 | 说明 |
 |---|---|---|
-| macOS（Apple 芯片 M1/M2/M3/M4） | `QDNST-TravelExpense-x.y.z-mac-arm64.dmg` | 拖入“应用程序”即可 |
-| macOS（Intel 芯片） | `QDNST-TravelExpense-x.y.z-mac-x64.dmg` | 拖入“应用程序”即可 |
-| Windows（安装版） | `QDNST-TravelExpense-x.y.z-win-setup.exe` | 向导安装，支持自定义目录与桌面快捷方式 |
-| Windows（绿色免安装版） | `QDNST-TravelExpense-x.y.z-win-portable.exe` | 双击即用 |
+| macOS（Apple 芯片 M1/M2/M3/M4/M5 及后续全系列） | `QDNST-TravelExpense-x.y.z-mac-arm64.dmg` | 打开后拖入“应用程序”即可 |
+| macOS（Intel 芯片） | `QDNST-TravelExpense-x.y.z-mac-x64.dmg` | 打开后拖入“应用程序”即可 |
+| Windows（安装版 x64） | `QDNST-TravelExpense-x.y.z-win-setup.exe` | 向导安装，支持自定义目录与桌面快捷方式 |
+| Windows（绿色免安装版 x64） | `QDNST-TravelExpense-x.y.z-win-portable.exe` | 双击即用 |
 
-> **首次打开提示与完整性校验**：开源单机安装包未使用商业代码签名证书。每个 Release 均附带 `SHA256SUMS.txt` 校验文件，下载后可核对安装包 SHA-256 哈希值。
-> - **macOS**：首次打开如提示“无法验证开发者”，请在应用图标上右键 → 打开，或在「系统设置 → 隐私与安全性」中点击“仍要打开”。
+> **首次打开安全提示与完整性校验**：开源单机安装包未使用付费商业代码签名证书。每个 Release 均附带 `SHA256SUMS.txt` 校验文件，下载后可核对安装包 SHA-256 哈希值。
+> - **macOS（尤其 M1～M5 与新版 macOS 15+）**：因未购买 Apple 付费公证（Notarization），浏览器下载的安装包会被系统自动添加隔离属性，首次打开可能提示 **“已损坏，无法打开，你应该将它移到废纸篓”** 或 **“无法验证开发者”**（并非文件损坏）。把应用拖入「应用程序」后，打开「终端」执行下面一行命令即可正常打开：
+>   ```bash
+>   xattr -cr /Applications/黔东南理工差旅报销助手.app
+>   ```
+>   （或在终端输入 `xattr -cr ` 加一个空格，把应用图标直接拖进终端后回车。）
 > - **Windows**：如遇 SmartScreen 蓝色提示，请点击「更多信息 → 仍要运行」。
 
 ---

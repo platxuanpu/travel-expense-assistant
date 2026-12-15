@@ -2,6 +2,12 @@
 
 本项目遵循 [语义化版本](https://semver.org/) 规范。
 
+## [2.1.3] - 2026-12-15
+
+### macOS 打包签名修复与文档完善
+- **新增 `scripts/afterPack.js` 规范重签钩子**：在 macOS 打包完成后自动清理扩展属性并执行深度 ad-hoc 重签（`codesign --force --deep --sign - --identifier edu.qdnst.travel`）与严格签名校验，彻底修复此前应用包 `Info.plist=not bound`、`Sealed Resources=none` 及标识符残留为 `Electron` 的残缺签名问题。
+- **完善 Apple 芯片与 macOS 首次放行文档**：明确标注 `arm64` 版支持 M1/M2/M3/M4/M5 及后续全系列 Apple 芯片，补充新版 macOS 浏览器下载隔离属性（`xattr -cr`）的一键放行指引。
+
 ## [2.1.2] - 2026-12-15
 
 ### 修复与体验改进
