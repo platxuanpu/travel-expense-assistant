@@ -1,7 +1,7 @@
 {
   "name": "travel-expense-assistant",
   "productName": "黔东南理工差旅报销助手",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "黔东南理工差旅报销助手 — 差旅票据离线识别与报销单据自动生成桌面工具（技术开发：教育技术与信息中心）",
   "main": "electron/main.js",
   "author": {
@@ -20,19 +20,20 @@
     "dist:win": "npm run prebuild && electron-builder --win --x64",
     "dist": "npm run dist:mac && npm run dist:win"
   },
+  "dependencies": {},
   "devDependencies": {
+    "@tesseract.js-data/chi_sim": "^1.0.0",
     "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
-  },
-  "dependencies": {
-    "tesseract.js": "^5.1.1",
+    "electron-builder": "^25.1.8",
+    "fflate": "^0.8.2",
     "pdfjs-dist": "^4.9.119",
-    "@tesseract.js-data/chi_sim": "^1.0.0"
+    "tesseract.js": "^5.1.1"
   },
   "build": {
     "appId": "edu.qdnst.travel",
     "productName": "黔东南理工差旅报销助手",
     "copyright": "Copyright © 教育技术与信息中心",
+    "compression": "maximum",
     "directories": {
       "output": "release",
       "buildResources": "build"
@@ -40,10 +41,15 @@
     "files": [
       "electron/**",
       "src/**",
-      "package.json"
+      "package.json",
+      "!**/*.map"
     ],
     "mac": {
       "icon": "build/icon.icns",
+      "electronLanguages": [
+        "zh_CN",
+        "en"
+      ],
       "artifactName": "QDNST-TravelExpense-${version}-mac-${arch}.${ext}",
       "target": [
         {
@@ -60,6 +66,10 @@
     },
     "win": {
       "icon": "build/icon.ico",
+      "electronLanguages": [
+        "zh-CN",
+        "en-US"
+      ],
       "target": [
         {
           "target": "nsis",

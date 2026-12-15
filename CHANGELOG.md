@@ -2,6 +2,13 @@
 
 本项目遵循 [语义化版本](https://semver.org/) 规范。
 
+## [2.1.1] - 2026-12-15
+
+### 安装包体积大幅瘦身与依赖修复
+- **消除 `app.asar` 中 100% 重复依赖**：将仅在 `scripts/vendor.js` 构建期使用的 `tesseract.js`、`pdfjs-dist`、`@tesseract.js-data/chi_sim` 移至 `devDependencies`，清空生产 `dependencies`，不再将三份完整 npm 包与 `src/vendor` 重复打包。
+- **补全缺失显式依赖 `fflate`**：在 `devDependencies` 与 `package-lock.json` 中显式声明 `fflate`（`^0.8.2`），彻底修复干净环境执行 `npm install` 时 `postinstall` 可能因缺少 `fflate` 报错的问题。
+- **双端精准语言包裁剪与极限压缩**：按平台正确配置 `electronLanguages`（macOS 保留 `zh_CN` / `en`，Windows 保留 `zh-CN` / `en-US`），剔除其余 53 个无用语言包；启用 `compression: "maximum"` 并排除 `**/*.map`，在不损失任何 OCR 识别率、CMap 字体或兼容性的前提下显著缩小安装包体积。
+
 ## [2.1.0] - 2026-12-15
 
 ### 核算准确性与 P0 缺陷修复（依据源码与产品审查报告）
