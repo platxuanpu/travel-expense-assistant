@@ -403,3 +403,29 @@ test('forms & D-09: 大写金额、35天3页分页、单引号转义与非法图
   assert.ok(!colHtml.includes('javascript:alert'), '非安全 data:image URL 必须被拦截');
   assert.ok(colHtml.includes('data:image/png;base64,AA=='));
 });
+
+test('forms & compute: 独立随行人员输入与明细表姓名栏仅显示第一位主出差人', () => {
+  const s1 = {
+    travelers: '张三', companions: '李四, 王五', level: 'county', department: '教务处',
+    purpose: '调研', basisDoc: '通知', destination: '贵州省贵阳市',
+    start: '2026-10-10', end: '2026-10-12', fillDate: '2026-10-12',
+    legs: [{ id: 'l1', date: '2026-10-10', from: '凯里南', to: '贵阳北', mode: 'train', amount: 63 }],
+    lodging: [], misc: [], files: [],
+  };
+  const c1 = compute(s1);
+  assert.equal(c1.n, 3);
+  assert.deepEqual(c1.travelers, ['张三', '李四', '王五']);
+
+  const detHtml = detailForm(s1).bodies.join('');
+  assert.ok(detHtml.includes('<td colspan="2" class="lbl10">姓名</td><td colspan="2" class="fill">张三</td>'), '明细表姓名栏只应显示第一位主出差人');
+  assert.ok(detHtml.includes('<td colspan="2" class="lbl10">随行人员</td><td colspan="4" class="fill">李四、王五</td>'), '明细表随行人员栏应显示其余人员');
+
+  const apprHtml = approvalForm(s1).bodies.join('');
+  assert.ok(apprHtml.includes('张三、李四、王五'), '审批单出差人员栏应显示全部人员');
+
+  // 兼容旧习惯：全填在 travelers 中用逗号分隔，明细表姓名栏同样只显示第一位
+  const s2 = { ...s1, travelers: '张三, 李四, 王五', companions: '' };
+  const detHtml2 = detailForm(s2).bodies.join('');
+  assert.ok(detHtml2.includes('<td colspan="2" class="lbl10">姓名</td><td colspan="2" class="fill">张三</td>'));
+  assert.ok(detHtml2.includes('<td colspan="2" class="lbl10">随行人员</td><td colspan="4" class="fill">李四、王五</td>'));
+});

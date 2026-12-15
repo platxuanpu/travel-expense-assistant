@@ -46,6 +46,7 @@ async function toNativeFile(filePath) {
 const DEFAULT_STATE = () => ({
   recordId: '',
   travelers: '',
+  companions: '',
   level: 'county',
   department: '',
   purpose: '',
@@ -85,13 +86,13 @@ let draftTimer = null;
 let toastTimer = null;
 
 const FIELDS = [
-  'travelers', 'level', 'department', 'purpose', 'basisDoc', 'destination',
+  'travelers', 'companions', 'level', 'department', 'purpose', 'basisDoc', 'destination',
   'scopeOverride', 'start', 'end', 'officialCar', 'meetingFullBoard',
   'allowNoTicket', 'homeVisitDays', 'filler', 'fillDate', 'invoiceCountOverride',
   'notes', 'carType',
 ];
 const F = {
-  travelers: 'fTravelers', level: 'fLevel', department: 'fDepartment',
+  travelers: 'fTravelers', companions: 'fCompanions', level: 'fLevel', department: 'fDepartment',
   purpose: 'fPurpose', basisDoc: 'fBasisDoc', destination: 'fDestination',
   scopeOverride: 'fScope', start: 'fStart', end: 'fEnd',
   officialCar: 'fOfficialCar', meetingFullBoard: 'fMeeting', allowNoTicket: 'fAllowNoTicket',

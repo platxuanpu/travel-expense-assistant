@@ -514,7 +514,7 @@ ipcMain.handle('records:save', (_e, record, attachments) => {
   const summary = {
     id,
     title: record.title || '未命名差旅单',
-    travelers: record.state?.travelers || '',
+    travelers: [record.state?.travelers, record.state?.companions].filter(Boolean).join('、'),
     destination: record.state?.destination || '',
     start: record.state?.start || '',
     end: record.state?.end || '',

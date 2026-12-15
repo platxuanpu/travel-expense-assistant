@@ -184,7 +184,7 @@ export function detailForm(state) {
   const COL_MM = [9.2, 5.8, 5.8, 11.2, 11.2, 13.4, 12.8, 9.2, 9.2, 12.6, 8.2, 9.2, 8.2, 12.8, 13.8, 14.2, 14.2, 13.0];
   const colW = COL_MM.map((w) => `${w}mm`).join('" /><col style="width:');
   const rowH = (dxa) => `height:${(dxa / DXA).toFixed(2)}cm`;
-  const emptyRow = () => `<tr class="dr" style="${rowH(380)}">${'<td></td>'.repeat(18)}</tr>`;
+  const emptyRow = () => `<tr class="dr" style="${rowH(380)}">${'<td></td>'.repeat(7)}<td colspan="2"></td>${'<td></td>'.repeat(9)}</tr>`;
 
   // 住宿费按晚分摊（结合限额比例并配平最后一天误差）
   const lodgingByNight = {};
@@ -310,16 +310,16 @@ export function detailForm(state) {
   const totalPages = chunks.length;
 
   const dest = state.destination || '';
-  const destFont = dest.length > 9 ? '7.2pt' : dest.length > 5 ? '8.2pt' : '9.5pt';
+  const destFont = dest.length > 10 ? '7.2pt' : dest.length > 6 ? '8pt' : '9pt';
   const miscAll = c.miscTotal + c.transit;
-  const spacer = '<span style="display:inline-block;width:5mm"></span>';
+  const spacer = '<span style="display:inline-block;width:3.5mm"></span>';
 
   const bodies = chunks.map((pageRows, idx) => {
     const isLast = idx === totalPages - 1;
     const footerRows = isLast ? `
     <tr style="${rowH(380)}"><td colspan="5" class="lbl10">小计</td><td></td><td class="fill right nw sm">${c.transport ? yuan2(c.transport) : ''}</td><td colspan="2"></td><td></td><td></td><td></td><td></td><td></td><td class="fill right nw sm">${c.meal ? yuan2(c.meal) : ''}</td><td class="fill right nw sm">${c.lodgingClaim ? yuan2(c.lodgingClaim) : ''}</td><td></td><td class="fill right nw sm">${miscAll ? yuan2(miscAll) : ''}</td></tr>
-    <tr style="${rowH(431)}"><td colspan="15" class="fill" style="text-align:left;padding-left:4mm;white-space:nowrap">以上单据${spacer}共 <span class="fill">${c.invoiceCount}</span> 张${spacer}总计金额 <span class="fill">¥ ${yuan2(c.total)}</span>　（大写：${rmbUpper(c.total)}）</td><td rowspan="2" class="lbl10">经领人盖章</td><td colspan="2" rowspan="2"></td></tr>
-    <tr style="${rowH(467)}"><td colspan="15" style="text-align:left;padding-left:4mm;white-space:nowrap">1.预支旅费币${spacer}2.外借旅费币${spacer}3.缴回现款币${spacer}4.补领现款币</td></tr>
+    <tr style="${rowH(431)}"><td colspan="15" class="fill" style="text-align:left;padding:0.5mm 2.5mm;font-size:8.8pt;line-height:1.25">以上单据${spacer}共 <span class="fill">${c.invoiceCount}</span> 张${spacer}总计金额 <span class="fill">¥ ${yuan2(c.total)}</span>　（大写：${rmbUpper(c.total)}）</td><td rowspan="2" class="lbl10" style="line-height:1.3">经领人<br>盖章</td><td colspan="2" rowspan="2"></td></tr>
+    <tr style="${rowH(467)}"><td colspan="15" style="text-align:left;padding:0.5mm 2.5mm;font-size:8.8pt">1.预支旅费币${spacer}2.外借旅费币${spacer}3.缴回现款币${spacer}4.补领现款币</td></tr>
     <tr style="${rowH(320)}"><td colspan="4" class="lbl10">主管</td><td colspan="6" class="lbl10">审核</td><td></td><td class="lbl10">出纳</td><td></td><td></td><td class="lbl10">报销人</td><td colspan="3"></td></tr>` : `
     <tr style="${rowH(340)}"><td colspan="18" class="small center">—— 本页小计转下页（第 ${idx + 1} / ${totalPages} 页）——</td></tr>`;
 
@@ -332,14 +332,14 @@ export function detailForm(state) {
           <span style="position:absolute;right:0;font-size:10.5pt">填报日期：<span class="fill">${f.y}</span> 年 <span class="fill">${f.m}</span> 月 <span class="fill">${f.d}</span> 日</span>
         </div></td></tr>
       <tr style="${rowH(560)}">
-        <td colspan="2" class="lbl10">姓名</td><td colspan="2" class="fill">${esc(names.join('、'))}</td>
+        <td colspan="2" class="lbl10">姓名</td><td colspan="2" class="fill">${esc(names[0] || '')}</td>
         <td class="lbl10">职别</td><td class="fill sm">${state.level === 'county' ? '县级' : levelLabel(state.level)}</td>
-        <td class="lbl10">出差地点</td><td colspan="2" class="fill" style="font-size:${destFont};line-height:1.15">${esc(dest)}</td>
+        <td colspan="2" class="lbl10">出差地点</td><td colspan="2" class="fill" style="font-size:${destFont};line-height:1.15">${esc(dest)}</td>
         <td colspan="2" class="lbl10">出差日期</td>
-        <td colspan="7" class="fill nw" style="font-size:8.8pt">自${s.y}年${s.m}月${s.d}日至${e.y}年${e.m}月${e.d}日计${c.days}天</td></tr>
-      <tr style="${rowH(520)}"><td colspan="2" class="lbl10">事由</td><td colspan="10" class="fill" style="font-size:9.5pt">${esc(state.purpose || '')}</td><td colspan="2" class="lbl10">随行人员</td><td colspan="4" class="fill">${esc(names.slice(1).join('、'))}</td></tr>
+        <td colspan="6" class="fill" style="font-size:8.3pt;line-height:1.2">自${s.y}年${s.m}月${s.d}日至${e.y}年${e.m}月${e.d}日计${c.days}天</td></tr>
+      <tr style="${rowH(520)}"><td colspan="2" class="lbl10">事由</td><td colspan="10" class="fill" style="font-size:9.2pt">${esc(state.purpose || '')}</td><td colspan="2" class="lbl10">随行人员</td><td colspan="4" class="fill">${esc(names.slice(1).join('、'))}</td></tr>
       <tr style="${rowH(440)}"><td colspan="3" class="lbl10">日  期</td><td colspan="2" class="lbl10">起讫地点</td><td colspan="2" class="lbl10">车 船 费</td><td colspan="5" class="lbl10">在 途 伙 食 津 贴</td><td colspan="3" class="lbl10">住  勤  费</td><td rowspan="2" class="lbl10">宿费</td><td colspan="2" class="lbl10">杂    费</td></tr>
-      <tr style="${rowH(440)}"><td class="lbl10">年</td><td class="lbl10">月</td><td class="lbl10">日</td><td class="lbl10">起</td><td class="lbl10">讫</td><td class="lbl10">类别</td><td class="lbl10">金额</td><td colspan="2" class="lbl10">在车船日期</td><td class="lbl10">步行里程</td><td class="lbl10">日数</td><td class="lbl10">金额</td><td class="lbl10">日数</td><td class="lbl10">摘要</td><td class="lbl10">金额</td><td class="lbl10">项目</td><td class="lbl10">金额</td></tr>
+      <tr style="${rowH(440)}"><td class="lbl10">年</td><td class="lbl10">月</td><td class="lbl10">日</td><td class="lbl10">起</td><td class="lbl10">讫</td><td class="lbl10">类别</td><td class="lbl10">金额</td><td colspan="2" class="lbl10">在车船<br>日期</td><td class="lbl10">步行<br>里程</td><td class="lbl10">日数</td><td class="lbl10">金额</td><td class="lbl10">日数</td><td class="lbl10">摘要</td><td class="lbl10">金额</td><td class="lbl10">项目</td><td class="lbl10">金额</td></tr>
       ${pageRows.join('')}
       ${footerRows}
     </table>${totalPages > 1 ? `<div class="page-foot">第 ${idx + 1} 页 / 共 ${totalPages} 页</div>` : ''}`;
@@ -349,7 +349,7 @@ export function detailForm(state) {
     'portrait',
     '1.2cm 0.6cm',
     bodies,
-    '.lbl10{text-align:center;font-size:8.6pt;white-space:nowrap}.doc .fill{font-size:9.5pt}.doc .sm{font-size:8pt;line-height:1.15}.doc .nw{white-space:nowrap}.doc .misc-lbl{white-space:normal;word-break:break-all;font-size:7.6pt;line-height:1.12}'
+    '.lbl10{text-align:center;font-size:8.5pt;line-height:1.18;white-space:normal;word-break:break-word}.doc .fill{font-size:9.3pt}.doc .sm{font-size:7.8pt;line-height:1.15}.doc .nw{white-space:nowrap}.doc .misc-lbl{white-space:normal;word-break:break-all;font-size:7.6pt;line-height:1.12}'
   );
 }
 

@@ -36,8 +36,12 @@ export function parseTravelers(raw, defaultLevel = 'county') {
   return out;
 }
 
+export function combinedTravelersText(state) {
+  return [state?.travelers, state?.companions].map((s) => String(s || '').trim()).filter(Boolean).join(',');
+}
+
 export function travelersList(state) {
-  return parseTravelers(state.travelers, state.level).map((t) => t.name);
+  return parseTravelers(combinedTravelersText(state), state.level).map((t) => t.name);
 }
 
 export function tripDays(state) {
@@ -83,7 +87,7 @@ const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
 export function compute(state) {
   const defaultLevel = state.level || 'county';
-  const travelerObjs = parseTravelers(state.travelers, defaultLevel);
+  const travelerObjs = parseTravelers(combinedTravelersText(state), defaultLevel);
   const travelers = travelerObjs.map((t) => t.name);
   const effectiveTravelers = travelerObjs.length ? travelerObjs : [{ name: '', level: defaultLevel }];
   const n = effectiveTravelers.length;

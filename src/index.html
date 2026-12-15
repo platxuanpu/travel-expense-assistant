@@ -14,7 +14,7 @@
     <img class="logo-svg" src="assets/logo.svg" width="32" height="32" alt="黔东南理工差旅报销助手 Logo">
     <div class="brand-text">
       <b>黔东南理工差旅报销助手</b>
-      <span class="ver" id="ver">v2.1.1</span>
+      <span class="ver" id="ver">v2.1.2</span>
     </div>
   </div>
   <div class="toolbar">
@@ -41,10 +41,13 @@
     <div class="panel-scroll">
       <div class="form">
         <div class="field-group-title">人员与职级</div>
-        <label><span>出差人（多人逗号分隔，不同职级可括号标注）</span><input id="fTravelers" placeholder="如：张明, 李华 或 王某(州级), 李某"></label>
+        <div class="grid2">
+          <label><span>主出差人（姓名）</span><input id="fTravelers" placeholder="如：张明"></label>
+          <label><span>随行人员（选填）</span><input id="fCompanions" placeholder="多人逗号分隔"></label>
+        </div>
         <div class="grid2">
           <label><span>部门</span><input id="fDepartment" placeholder="如：教务处"></label>
-          <label><span>填单人</span><input id="fFiller" placeholder="默认首位出差人"></label>
+          <label><span>填单人</span><input id="fFiller" placeholder="默认主出差人"></label>
         </div>
         <label>
           <span>职级</span>
