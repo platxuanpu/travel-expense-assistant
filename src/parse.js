@@ -400,6 +400,13 @@ export function extractTrain(text) {
     else if (cities.length === 1) { to = cities[0]; from = '凯里'; }
   }
 
+  // 座位号与乘车人（辅助多人合单去重消歧，避免同行人同车次同价撞键）
+  const seatNo = firstMatch(t, /(\d{1,2}车\d{1,3}[A-Fa-f]?号)/) || '';
+  const passenger =
+    firstMatch(t, /\d{6}\*+\d{4}\s*([\u4e00-\u9fa5]{2,4})/) ||
+    firstMatch(t, /(?:乘车人|旅客姓名|姓名)[:：]?\s*([\u4e00-\u9fa5]{2,4})/) ||
+    '';
+
   // 票价：优先取 "票价" 标签或 ¥ 金额
   const amount = pickAmount(amounts, ['票价', '价税合计', '小写', '合计']);
   const missing = [];
@@ -413,6 +420,8 @@ export function extractTrain(text) {
     invoiceNo,
     trainNo: tn || '',
     seatClass: seat,
+    seatNo,
+    passenger,
     from,
     to,
     amount,
@@ -729,30 +738,38 @@ export function extractGeneric(text) {
   };
 }
 
-// ---------- 业务级去重主键（识别同一张发票的原件/水印/微信截图/扫描件） ----------
-export function makeBusinessKey(kind, data) {
+// ---------- 业务级去重主键分级（D-03：强键自动拦截，弱键仅疑似提醒，绝不误杀同行人票据） ----------
+export function makeBusinessKeyInfo(kind, data) {
   const d = data || {};
-  // 1) 存在 8~20 位发票号码/电子客票号 → 最强精确去重键
+  // 1) 强键：存在 8~20 位发票号码/电子客票号 → 确定唯一票据，可自动拦截
   if (d.invoiceNo && d.invoiceNo.length >= 8) {
-    return `inv:${d.invoiceNo}`;
+    return { key: `inv:${d.invoiceNo}`, strength: 'strong' };
   }
   const amt = d.amount ? Number(d.amount).toFixed(2) : '';
-  // 2) 火车票：日期 + 车次 + 金额
+  // 2) 弱键（火车票）：并入座位号与乘车人消歧；无发票号时标为 weak，仅提示确认而不静默拦截
   if (kind === 'train' && d.date && d.trainNo && amt) {
-    return `train:${d.date}:${d.trainNo.toUpperCase()}:${amt}`;
+    const disambig = [d.seatNo, d.passenger].filter(Boolean).join(':');
+    return {
+      key: `train:${d.date}:${d.trainNo.toUpperCase()}:${amt}${disambig ? ':' + disambig : ''}`,
+      strength: 'weak',
+    };
   }
-  // 3) 机票：日期 + 航班 + 金额
+  // 3) 弱键（机票）：日期 + 航班 + 金额
   if (kind === 'plane' && d.date && d.flight && amt) {
-    return `plane:${d.date}:${d.flight.toUpperCase()}:${amt}`;
+    return { key: `plane:${d.date}:${d.flight.toUpperCase()}:${amt}`, strength: 'weak' };
   }
-  // 4) 住宿票：酒店核心名 + 金额 + (开票日或入住日)
+  // 4) 弱键（住宿票）：酒店名 + 日期 + 金额（同行人同酒店同价不静默误杀）
   if (kind === 'lodging' && amt && (d.hotel || d.invoiceDate || d.checkIn)) {
     const h = (d.hotel || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '').slice(0, 10);
     const dt = d.invoiceDate || d.checkIn || '';
-    if (h && dt) return `lodging:${h}:${dt}:${amt}`;
-    if (h) return `lodging:${h}:${amt}`;
+    if (h && dt) return { key: `lodging:${h}:${dt}:${amt}`, strength: 'weak' };
+    if (h) return { key: `lodging:${h}:${amt}`, strength: 'weak' };
   }
-  return '';
+  return { key: '', strength: 'none' };
+}
+
+export function makeBusinessKey(kind, data) {
+  return makeBusinessKeyInfo(kind, data).key;
 }
 
 // ---------- 单文件纯文本分析入口 ----------
@@ -764,10 +781,17 @@ export function analyzeText(text, fileName = '') {
   else if (cls.kind === 'lodging') data = extractLodging(text);
   else if (cls.kind === 'doc') data = extractDoc(text);
   else data = extractGeneric(text);
-  const bizKey = ['train', 'plane', 'lodging', 'transport-other', 'invoice-other'].includes(cls.kind)
-    ? makeBusinessKey(cls.kind, data)
-    : '';
-  return { kind: cls.kind, reason: cls.reason, data, bizKey, textLen: (text || '').length };
+  const keyInfo = ['train', 'plane', 'lodging', 'transport-other', 'invoice-other'].includes(cls.kind)
+    ? makeBusinessKeyInfo(cls.kind, data)
+    : { key: '', strength: 'none' };
+  return {
+    kind: cls.kind,
+    reason: cls.reason,
+    data,
+    bizKey: keyInfo.key,
+    bizKeyStrength: keyInfo.strength,
+    textLen: (text || '').length,
+  };
 }
 
 // ---------- PDF 文本项按视觉坐标 (Y, X) 重组为自然行 ----------
@@ -919,26 +943,78 @@ export function xlsxText(bytes) {
   return out.join('\n');
 }
 
-// ---------- ZIP 压缩包自动展开（支持 12306 批量高铁票压缩包） ----------
+// ---------- TXT 编码自动识别（先严格 UTF-8，失败自动回退 GB18030/GBK，修复 D-06） ----------
+export function decodeTextBytes(bytes) {
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(u8);
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(u8);
+    } catch {
+      return new TextDecoder('utf-8').decode(u8);
+    }
+  }
+}
+
+// ---------- ZIP 压缩包自动展开（含防压缩炸弹安全限流与禁嵌套，修复 D-10） ----------
 export const SUPPORTED_EXT_RE = /\.(pdf|ofd|jpe?g|png|bmp|webp|tiff?|docx?|xlsx|txt)$/i;
+export const ZIP_LIMITS = {
+  maxArchiveBytes: 50 * 1024 * 1024, // 单个压缩包不超过 50MB
+  maxEntries: 60,                     // 最多展开 60 个文件
+  maxFileBytes: 20 * 1024 * 1024,     // 单文件解压不超过 20MB
+  maxTotalBytes: 80 * 1024 * 1024,    // 总解压大小不超过 80MB
+};
 
 export async function expandZipFile(zipFile) {
+  if (zipFile.size > ZIP_LIMITS.maxArchiveBytes) {
+    throw new Error(`压缩包体积超过 ${(ZIP_LIMITS.maxArchiveBytes / 1048576).toFixed(0)}MB 安全限制，请手动解压后分批导入`);
+  }
   const { unzipSync } = window.fflate;
   const bytes = new Uint8Array(await zipFile.arrayBuffer());
-  const files = unzipSync(bytes);
-  const extracted = [];
+  let entryCount = 0;
+  let totalBytes = 0;
   const skipped = [];
+
+  const files = unzipSync(bytes, {
+    filter(file) {
+      const name = file.name || '';
+      if (name.endsWith('/') || name.startsWith('__MACOSX/') || /(^|\/)\._/.test(name)) return false;
+      const baseName = name.split('/').pop();
+      if (!baseName || baseName.startsWith('.')) return false;
+      if (/\.zip$/i.test(baseName)) {
+        skipped.push(`${baseName}（不支持嵌套压缩包）`);
+        return false;
+      }
+      if (!SUPPORTED_EXT_RE.test(baseName)) {
+        skipped.push(baseName);
+        return false;
+      }
+      if (file.originalSize > ZIP_LIMITS.maxFileBytes) {
+        skipped.push(`${baseName}（单文件超过 20MB 限制）`);
+        return false;
+      }
+      if (entryCount >= ZIP_LIMITS.maxEntries) {
+        skipped.push(`${baseName}（超过单包 60 文件上限）`);
+        return false;
+      }
+      if (totalBytes + file.originalSize > ZIP_LIMITS.maxTotalBytes) {
+        skipped.push(`${baseName}（超过总解压 80MB 上限）`);
+        return false;
+      }
+      entryCount += 1;
+      totalBytes += file.originalSize;
+      return true;
+    },
+  });
+
+  const extracted = [];
   for (const [entryName, data] of Object.entries(files)) {
-    if (entryName.endsWith('/') || entryName.startsWith('__MACOSX/') || /(^|\/)\._/.test(entryName)) continue;
     const baseName = entryName.split('/').pop();
-    if (!baseName || baseName.startsWith('.')) continue;
-    if (SUPPORTED_EXT_RE.test(baseName)) {
-      const f = new File([data], baseName, { type: '' });
-      f._fromZip = zipFile.name;
-      extracted.push(f);
-    } else {
-      skipped.push(baseName);
-    }
+    if (!baseName || !data || !data.length) continue;
+    const f = new File([data], baseName, { type: '' });
+    f._fromZip = zipFile.name;
+    extracted.push(f);
   }
   return { extracted, skipped };
 }
@@ -1128,6 +1204,7 @@ export async function processFile(file, { onProgress, signal } = {}) {
     kind: 'unknown',
     reason: '',
     bizKey: '',
+    bizKeyStrength: 'none',
     data: {},
     text: '',
     pages: 0,
@@ -1212,7 +1289,7 @@ export async function processFile(file, { onProgress, signal } = {}) {
         result.error = '老版 .doc 文件需另存为 .docx 或 PDF 后导入';
       }
     } else if (ext === 'txt') {
-      result.text = new TextDecoder('utf-8').decode(bytes);
+      result.text = decodeTextBytes(bytes);
     } else {
       result.error = `不支持的文件格式（.${ext || '未知'}），请转为 PDF / 图片 / DOCX 后导入`;
     }

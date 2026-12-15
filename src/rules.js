@@ -1,10 +1,15 @@
 // ============================================================
-// 差旅报销政策标准与地域匹配引擎
-// 政策依据：
-//  A. 《黔东南州州级党政机关差旅费管理办法》（黔东南财行〔2024〕46号）
-//  B. 《黔东南理工职业学院财务报账管理规定（试行）》
-//  C. 学院公务差旅审批单、旅差费报销明细表、原始单据粘贴单标准格式
+// 差旅报销政策标准与行政区划精准匹配引擎
+// 政策版本：QDNST-2024.46-v2.1（依据：黔东南财行〔2024〕46号，2024-09-25生效）
 // ============================================================
+
+export const POLICY_META = {
+  version: 'QDNST-2024.46-v2.1',
+  effectiveDate: '2024-09-25',
+  templateVersion: 'FORM-2.1',
+  institution: '黔东南理工职业学院',
+  developer: '教育技术与信息中心',
+};
 
 export const POLICY_SRC = {
   A: '《黔东南州州级党政机关差旅费管理办法》（黔东南财行〔2024〕46号，2024-09-25印发）',
@@ -251,7 +256,25 @@ export const KAILI_TOWNS = ['炉山', '湾水', '龙场', '旁海', '万潮', '�
 
 export const WEST_THREE = ['西藏', '青海', '新疆'];
 
-// 预构建省外城市关键词索引，按关键词长度降序（避免短词误抢长词）
+// 常见交通枢纽/机场名 → 标准城市名映射（修复“上海虹桥”“三亚凤凰”等站名归并）
+export const HUB_TO_CITY = {
+  虹桥: '上海', 浦东: '上海', 松江: '上海',
+  大兴: '北京', 首都: '北京', 丰台: '北京', 清河: '北京',
+  凤凰: '三亚', 美兰: '海口',
+  宝安: '深圳', 坪山: '深圳', 福田: '深圳', 光明城: '深圳',
+  双流: '成都', 天府: '成都',
+  江北: '重庆', 沙坪坝: '重庆',
+  萧山: '杭州', 禄口: '南京', 天河: '武汉', 汉口: '武汉', 武昌: '武汉',
+  黄花: '长沙', 咸阳: '西安', 龙洞堡: '贵阳', 长水: '昆明',
+  太平: '哈尔滨', 中川: '兰州', 高崎: '厦门', 胶东: '青岛', 流亭: '青岛',
+  周水子: '大连', 桃仙: '沈阳', 龙嘉: '长春', 遥墙: '济南', 新郑: '郑州',
+  白塔: '呼和浩特', 地窝堡: '乌鲁木齐', 贡嘎: '拉萨', 曹家堡: '西宁',
+  河东: '银川', 吴圩: '南宁', 长乐: '福州', 新桥: '合肥', 昌北: '南昌',
+  武宿: '太原', 正定: '石家庄', 滨海: '天津', 硕放: '无锡', 栎社: '宁波',
+  南沙: '广州', 白云机场: '广州',
+};
+
+// 预构建省外城市关键词索引，按关键词长度降序
 const OUT_CITY_INDEX = [];
 for (const entry of LODGING_OUT_PROVINCE) {
   for (const area of entry.areas) {
@@ -262,14 +285,43 @@ for (const entry of LODGING_OUT_PROVINCE) {
 }
 OUT_CITY_INDEX.sort((a, b) => b.kw.length - a.kw.length);
 
-// 导出全量已知城市词表供票据解析器使用
+// 导出全量已知城市词表供票据解析器与城市清洗使用（按长度降序）
 export const ALL_KNOWN_CITIES = Array.from(new Set([
   ...OUT_CITY_INDEX.map((x) => x.kw),
   ...GUIZHOU_CITIES,
   ...QDN_COUNTIES,
   ...GUIZHOU_OTHER_COUNTIES,
   '香港', '澳门', '台北',
-])).filter((w) => w.length >= 2);
+])).filter((w) => w.length >= 2).sort((a, b) => b.length - a.length);
+
+/**
+ * 基于行政词典 + 枢纽映射清洗站名/机场名 → 规范城市名
+ * 彻底修复“济南西站→济”“渭南→渭”“上海虹桥→上海虹桥”等正则误伤（D-04）
+ */
+export function extractCleanCity(raw) {
+  const s = String(raw || '').replace(/\s+/g, '').trim();
+  if (!s || s.length < 2) return '';
+  // 1) 优先精确命中已知城市词典（直接命中“济南”“渭南”“淮南”“台北”“山南”等含方位字的城市，绝不裁切！）
+  const strippedSuffix = s.replace(/(?:高铁|动车)?(?:南站|北站|东站|西站|新站|站|国际机场|机场)$/, '');
+  for (const city of ALL_KNOWN_CITIES) {
+    if (s === city || strippedSuffix === city) return city;
+  }
+  // 2) 检查枢纽/机场别名（如“上海虹桥”→“上海”、“三亚凤凰”→“三亚”、“汉口站”→“武汉”）
+  for (const [hub, city] of Object.entries(HUB_TO_CITY)) {
+    if (s.includes(hub)) return city;
+  }
+  // 3) 检查是否以已知城市名开头（如“济南西”→“济南”、“北京西”→“北京”、“广州南”→“广州”、“贵阳北”→“贵阳”）
+  for (const city of ALL_KNOWN_CITIES) {
+    if (strippedSuffix.startsWith(city) && strippedSuffix.length <= city.length + 2) {
+      return city;
+    }
+  }
+  // 4) 检查文本中任意包含的已知城市名（如“贵州省遵义市”→“遵义”）
+  for (const city of ALL_KNOWN_CITIES) {
+    if (s.includes(city)) return city;
+  }
+  return '';
+}
 
 /**
  * 规范化目的地短名称（如 "哈尔滨" -> "黑龙江省哈尔滨市"、"遵义" -> "贵州省遵义市"）
@@ -298,15 +350,24 @@ export function formatDestinationName(raw) {
   return s;
 }
 
-/**
- * 根据目的地文本判定区域：
- * { scope: 'kailiCity'|'kailiNear'|'inState'|'inProvince'|'outProvince'|'unknown', province, areaName, lodging:[s,p,c], inState }
- */
-export function locate(destination) {
-  const d = (destination || '').replace(/\s+/g, '');
-  if (!d) return { scope: 'unknown', province: '', areaName: '', lodging: null, inState: null };
+// 内部：在指定省外条目内匹配具体子区域
+function resolveOutProvinceEntry(entry, d) {
+  if (!entry) return null;
+  let area = entry.areas.find((a) => !a.default && (a.match || []).some((m) => d.includes(m)));
+  if (!area) area = entry.areas.find((a) => (a.match || []).some((m) => d.includes(m)));
+  if (!area) area = entry.areas.find((a) => a.default) || entry.areas[0];
+  return {
+    scope: 'outProvince',
+    province: entry.province,
+    areaName: area ? area.name : entry.province,
+    lodging: area ? area.std : null,
+    inState: false,
+  };
+}
 
-  // 1. 凯里市区及下辖乡镇特殊规则
+// 内部：解析贵州省/黔东南州内的区域
+function resolveGuizhou(d) {
+  // 1) 凯里市区/近郊/乡镇规则
   if (d.includes('凯里')) {
     const hit = KAILI_CITY.find((s) => d.includes(s));
     const near = KAILI_TOWN_NEAR.find((s) => d.includes(s));
@@ -319,19 +380,14 @@ export function locate(destination) {
     }
   }
 
-  // 2. 黔东南州内县（优先避开外省重名如 "海南州" / "白云区"）
+  // 2) 显式黔东南州前缀
   if (QDN_ALIAS.some((a) => d.includes(a))) {
     const county = QDN_COUNTIES.find((c) => c !== '凯里' && d.includes(c));
     if (county) return { scope: 'inState', province: '贵州', areaName: `${county}（黔东南州）`, lodging: [750, 430, 280], inState: true };
     return { scope: 'inState', province: '贵州', areaName: '黔东南州', lodging: [800, 450, 300], inState: true };
   }
 
-  const county = QDN_COUNTIES.find((c) => c !== '凯里' && d.includes(c));
-  if (county && !GUIZHOU_CITIES.some((c) => d.includes(c))) {
-    return { scope: 'inState', province: '贵州', areaName: `${county}（黔东南州）`, lodging: [750, 430, 280], inState: true };
-  }
-
-  // 3. 省内市州（先于省外检测，避免 "贵阳市白云区" 等误判）
+  // 3) 贵州省内市州（贵阳、遵义、安顺、六盘水、毕节、铜仁、都匀、兴义、黔南、黔西南）
   const gzCity = GUIZHOU_CITIES.find((c) => d.includes(c));
   if (gzCity) {
     if (gzCity === '贵阳') return { scope: 'inProvince', province: '贵州', areaName: '贵阳市城区', lodging: [800, 470, 370], inState: false };
@@ -340,44 +396,87 @@ export function locate(destination) {
   if (d.includes('贵州') && GUIZHOU_DISTRICTS_GY.some((dist) => d.includes(dist))) {
     return { scope: 'inProvince', province: '贵州', areaName: '贵阳市城区', lodging: [800, 470, 370], inState: false };
   }
-  const gzCounty = GUIZHOU_OTHER_COUNTIES.find((c) => d.includes(c));
+
+  // 4) 黔东南州县（注意避开“台江区”等外省市辖区重名）
+  const qdnCounty = QDN_COUNTIES.find((c) => c !== '凯里' && d.includes(c) && !d.includes(`${c}区`));
+  if (qdnCounty) {
+    return { scope: 'inState', province: '贵州', areaName: `${qdnCounty}（黔东南州）`, lodging: [750, 430, 280], inState: true };
+  }
+
+  // 5) 贵州省其他县市（避开“金沙江”“金沙遗址”等道路/景点名误判）
+  const gzCounty = GUIZHOU_OTHER_COUNTIES.find((c) => {
+    const idx = d.indexOf(c);
+    if (idx === -1) return false;
+    const nextChar = d[idx + c.length] || '';
+    if (/[江路街区大道遗址公园广场站]/.test(nextChar) && !d.includes('贵州')) return false;
+    return true;
+  });
   if (gzCounty) {
     return { scope: 'inProvince', province: '贵州', areaName: `${gzCounty}（省内其他县市）`, lodging: [750, 430, 280], inState: false };
   }
 
-  // 4. 省外精确城市/区域匹配（支持不写省名的纯城市名，如 "哈尔滨"、"成都"、"兰州"、"广州"、"深圳"、"厦门"）
-  //    特别排除 "海南州" 被 "海南" 省抢走
-  const outCity = OUT_CITY_INDEX.find((x) => d.includes(x.kw));
-  if (outCity) {
-    return {
-      scope: 'outProvince',
-      province: outCity.province,
-      areaName: outCity.area.name,
-      lodging: outCity.area.std,
-      inState: false,
-    };
-  }
-
-  // 5. 省外省份名匹配
-  const prov = PROVINCES.find((p) => p !== '贵州' && d.includes(p));
-  if (prov) {
-    const entry = LODGING_OUT_PROVINCE.find((p) => p.province === prov);
-    let area = entry && entry.areas.find((a) => (a.match || []).some((m) => d.includes(m)));
-    if (!area) area = entry && entry.areas.find((a) => a.default);
-    if (!area && entry) area = entry.areas[0];
-    return {
-      scope: 'outProvince',
-      province: prov,
-      areaName: area ? area.name : prov,
-      lodging: area ? area.std : null,
-      inState: false,
-    };
-  }
-
-  // 6. 贵州兜底
   if (d.includes('贵州') || d.includes('省内')) {
     return { scope: 'inProvince', province: '贵州', areaName: '贵州省内其他县市', lodging: [750, 430, 280], inState: false };
   }
+  return null;
+}
+
+/**
+ * 基于“省/直辖市 → 地级市/计划单列市 → 县区（上下文消歧）”三级优先级精准判定目的地（彻底修复 D-02）
+ */
+export function locate(destination) {
+  const d = (destination || '').replace(/\s+/g, '');
+  if (!d) return { scope: 'unknown', province: '', areaName: '', lodging: null, inState: null };
+
+  // 优先级 1：显式贵州/黔东南/凯里前缀 → 严格在贵州规则内判定
+  if (d.includes('贵州') || QDN_ALIAS.some((a) => d.includes(a)) || d.includes('凯里')) {
+    const gz = resolveGuizhou(d);
+    if (gz) return gz;
+  }
+
+  // 优先级 2：显式非贵州省级行政区（注意排除“海南州”归青海，不误判为海南省）
+  const explicitProv = PROVINCES.find((p) => {
+    if (p === '贵州') return false;
+    if (p === '海南' && d.includes('海南州')) return false;
+    return d.includes(p);
+  });
+  if (explicitProv) {
+    // 特别处理计划单列市（如“广东省深圳市”→深圳，“福建省厦门市”→厦门，“山东省青岛市”→青岛，“辽宁省大连市”→大连，“浙江省宁波市”→宁波）
+    for (const planCity of ['深圳', '厦门', '青岛', '大连', '宁波']) {
+      if (d.includes(planCity)) {
+        return resolveOutProvinceEntry(LODGING_OUT_PROVINCE.find((e) => e.province === planCity), d);
+      }
+    }
+    const entry = LODGING_OUT_PROVINCE.find((e) => e.province === explicitProv);
+    if (entry) return resolveOutProvinceEntry(entry, d);
+    return { scope: 'outProvince', province: explicitProv, areaName: explicitProv, lodging: null, inState: false };
+  }
+
+  // 优先级 3：无省份前缀时，先比对所有“地级市/直辖市/计划单列市”（按在文本中出现的最早位置裁决，彻底消除“福州市台江区”“成都市金沙遗址”“南京市江口”被贵州县名抢占）
+  const cityHits = [];
+  for (const c of GUIZHOU_CITIES) {
+    const pos = d.indexOf(c);
+    if (pos !== -1) cityHits.push({ pos, len: c.length, type: 'gzCity', val: c });
+  }
+  for (const item of OUT_CITY_INDEX) {
+    const pos = d.indexOf(item.kw);
+    if (pos !== -1) cityHits.push({ pos, len: item.kw.length, type: 'outCity', val: item });
+  }
+  if (cityHits.length) {
+    cityHits.sort((a, b) => a.pos - b.pos || b.len - a.len);
+    const best = cityHits[0];
+    if (best.type === 'gzCity') {
+      const gz = resolveGuizhou(d);
+      if (gz) return gz;
+    } else {
+      const entry = LODGING_OUT_PROVINCE.find((e) => e.province === best.val.province);
+      return resolveOutProvinceEntry(entry, d);
+    }
+  }
+
+  // 优先级 4：单写县级行政区（如“从江”“镇远”“仁怀”“凯里市炉山镇”等）
+  const gzFallback = resolveGuizhou(d);
+  if (gzFallback) return gzFallback;
 
   return { scope: 'unknown', province: '', areaName: d, lodging: null, inState: null };
 }
@@ -387,7 +486,7 @@ export function isWestThree(text) {
 }
 
 export function mealRate(loc, destination) {
-  if (isWestThree(destination || (loc && loc.province))) return MEAL.westThree;
+  if (isWestThree(`${destination || ''}${(loc && loc.province) || ''}`)) return MEAL.westThree;
   return loc && loc.inState ? MEAL.inState : MEAL.outState;
 }
 

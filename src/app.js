@@ -15,7 +15,7 @@ import {
 } from './parse.js';
 import { compute, MODE_LABEL } from './compute.js';
 import { renderDoc, toHtml, DOC_LIST, yuan } from './forms.js';
-import { levelLabel, LEVEL_GUIDE, formatDestinationName } from './rules.js';
+import { levelLabel, LEVEL_GUIDE, formatDestinationName, extractCleanCity } from './rules.js';
 
 const $ = (id) => document.getElementById(id);
 const today = () => {
@@ -23,7 +23,13 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 const uid = () => Math.random().toString(36).slice(2, 9);
-const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const esc = (s) => String(s ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+const safeImgSrc = (u) => (/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(String(u || '')) ? String(u) : '');
 
 // 将 Electron 选取的文件路径包装成真正的 File 对象（修复原版漏 await Promise.all 的致命 Bug）
 async function toNativeFile(filePath) {
@@ -298,21 +304,18 @@ function recomputeAutoMeta() {
     state.fillDate = state.end;
   }
 
-  // 2) 目的地加权推断（住宿权重 3 > 交通非凯里站 2 > 出差通知显式地点 1，避免中转站或主办方抢占）
+  // 2) 目的地加权推断（基于行政词典 + 枢纽映射清洗站名，彻底修复济南/渭南/上海虹桥等问题 D-04）
   if (!manualFields.has('destination')) {
-    const cleanCity = (s) => String(s || '')
-      .replace(/(?:高铁|动车)?(?:南站|北站|东站|西站|新站|站|国际机场|机场)$/, '')
-      .replace(/[南北东西]$/, '')
-      .trim();
     const scoreMap = {};
     const addVote = (raw, weight) => {
-      const c = cleanCity(raw);
-      if (!c || c.length < 2 || /^凯里/.test(c) || c === '贵州' || c === '黔东南') return;
+      const c = extractCleanCity(raw);
+      if (!c || c.length < 2 || c === '凯里' || c === '贵州' || c === '黔东南') return;
       scoreMap[c] = (scoreMap[c] || 0) + weight;
     };
     for (const l of state.lodging) {
       const ln = Math.max(1, Number(l.nights) || 1);
-      for (const c of l.cities || []) addVote(c, 3 * ln);
+      if (l.city) addVote(l.city, 3 * ln);
+      else for (const c of l.cities || []) addVote(c, 3 * ln);
     }
     for (const l of state.legs) {
       addVote(l.to, 2);
@@ -406,7 +409,9 @@ async function handleFiles(rawList) {
       reason: '',
       hash: '',
       bizKey: '',
+      bizKeyStrength: 'none',
       duplicateOf: '',
+      suspectedDuplicateOf: '',
       ignored: false,
       data: {},
       text: '',
@@ -430,6 +435,7 @@ async function handleFiles(rawList) {
       reason: res.reason,
       hash: res.hash,
       bizKey: res.bizKey,
+      bizKeyStrength: res.bizKeyStrength || 'none',
       data: res.data,
       text: res.text,
       pages: res.pages,
@@ -444,19 +450,33 @@ async function handleFiles(rawList) {
     if (entry.error) {
       errCount += 1;
     } else {
-      // 双重去重检查：相同文件哈希 或 相同发票号/业务主键
-      const dup = state.files.find((other) =>
+      // D-03 分级去重：强键（文件哈希 / 发票号码）自动拦截；弱键（同车次同价无发票号）保留并标“疑似重复”防误杀同行人
+      const strongDup = state.files.find((other) =>
         other.id !== entry.id &&
         other.status === 'done' &&
         !other.duplicateOf &&
         !other.ignored &&
-        ((entry.hash && other.hash === entry.hash) || (entry.bizKey && other.bizKey === entry.bizKey))
+        ((entry.hash && other.hash === entry.hash) ||
+          (entry.bizKey && entry.bizKeyStrength === 'strong' && other.bizKey === entry.bizKey))
       );
-      if (dup) {
-        entry.duplicateOf = dup.name;
+      if (strongDup) {
+        entry.duplicateOf = strongDup.name;
         dupCount += 1;
-        notices.push(`已拦截重复票据：${entry.name}（与“${dup.name}”为同一张票据）`);
+        notices.push(`已自动拦截重复票据：${entry.name}（与“${strongDup.name}”文件或发票号完全一致）`);
       } else {
+        const weakDup = entry.bizKey && entry.bizKeyStrength === 'weak'
+          ? state.files.find((other) =>
+              other.id !== entry.id &&
+              other.status === 'done' &&
+              !other.duplicateOf &&
+              !other.ignored &&
+              other.bizKey === entry.bizKey
+            )
+          : null;
+        if (weakDup) {
+          entry.suspectedDuplicateOf = weakDup.name;
+          notices.push(`疑似重复（已保留以防误杀同行人）：${entry.name} 与“${weakDup.name}”车次/酒店及金额相同但未读出发票号，请核对后决定保留或忽略`);
+        }
         mergeFileToEntries(entry);
       }
       if (entry.ocrTruncated) {
@@ -494,6 +514,7 @@ function mergeFileToEntries(f) {
         flight: d.flight || '',
         seatClass: d.seatClass || '',
         amount: d.amount || 0,
+        approvedAmount: '',
         fee: d.fee || 0,
         missingFields: d.missingFields || [],
       });
@@ -533,6 +554,7 @@ function mergeFileToEntries(f) {
         checkOut: d.checkOut || '',
         nights: calcNights,
         amount: d.amount || 0,
+        city: (d.cities && d.cities[0]) || '',
         cities: d.cities || [],
         missingFields: d.missingFields || [],
       });
@@ -641,7 +663,7 @@ function renderFiles() {
   box.innerHTML = '';
   for (const f of state.files) {
     const el = document.createElement('div');
-    const isWarn = !f.error && !f.duplicateOf && !f.ignored && (f.kind === 'unknown' || f.kind === 'dining');
+    const isWarn = !f.error && !f.duplicateOf && !f.ignored && (f.kind === 'unknown' || f.kind === 'dining' || Boolean(f.suspectedDuplicateOf));
     el.className = 'fcard' + (f.status === 'error' ? ' err' : f.duplicateOf || f.ignored ? ' dup' : isWarn ? ' warn-card' : '');
 
     const extLabel = /\.pdf$/i.test(f.name) ? 'PDF' : /\.ofd$/i.test(f.name) ? 'OFD' : /\.(jpe?g|png|bmp|webp|tiff?)$/i.test(f.name) ? '图' : /\.docx?$/i.test(f.name) ? 'W' : /\.xlsx?$/i.test(f.name) ? '表' : 'TXT';
@@ -651,6 +673,7 @@ function renderFiles() {
       f.fromZip ? `来自 ${f.fromZip}` : '',
       f.ocr ? 'OCR' : '',
       f.duplicateOf ? `重复于「${f.duplicateOf}」（已拦截）` : '',
+      f.suspectedDuplicateOf && !f.ignored ? `疑似重复于「${f.suspectedDuplicateOf}」（已保留·请核对）` : '',
       f.error ? f.error : '',
     ].filter(Boolean);
 
@@ -703,8 +726,9 @@ function openViewer(fileId) {
 function renderViewerImage(f) {
   const wrap = $('viewerImgWrap');
   $('viewerZoom').textContent = `${viewerZoom}%`;
-  if (f.previewUrl) {
-    wrap.innerHTML = `<img src="${f.previewUrl}" alt="${esc(f.name)}" style="transform:scale(${viewerZoom / 100}) rotate(${viewerRotation}deg)">`;
+  const src = safeImgSrc(f.previewUrl);
+  if (src) {
+    wrap.innerHTML = `<img src="${src}" alt="${esc(f.name)}" style="transform:scale(${viewerZoom / 100}) rotate(${viewerRotation}deg)">`;
   } else {
     wrap.innerHTML = `<div class="viewer-no-img">该文件类型（${esc(f.ext || '文档')}）无可视化页面图像，<br>请点击右上角 <b>「识别文本」</b> 对照提取内容。</div>`;
   }
@@ -809,16 +833,23 @@ function renderTab() {
         <button type="button" class="addbtn" id="addLeg">＋ 手动添加行程（火车 / 飞机 / 汽车）</button>`;
     } else {
       box.innerHTML = state.legs.map((l) => {
+        const lc = calc?.legClaims?.[l.id] || {};
         const warnDate = !l.date;
         const warnAmt = !l.amount && !l.fee;
         const warnRoute = !l.from || !l.to;
-        const needsCheck = warnDate || warnAmt || warnRoute;
+        const needsCheck = warnDate || warnAmt || warnRoute || lc.needsApprove;
         const codeKey = l.mode === 'plane' ? 'flight' : 'trainNo';
         const codeVal = l.mode === 'plane' ? (l.flight || l.trainNo || '') : (l.trainNo || '');
-        return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${l.id}">
-          ${needsCheck ? `<span class="badge-check">请核对：${[warnDate && '乘车日期', warnRoute && '起讫站', warnAmt && '金额'].filter(Boolean).join(' / ')}</span>` : ''}
+        const overBar = lc.overClass && !state.officialCar
+          ? `<div class="overclass-bar ${lc.needsApprove ? '' : 'approved'}">
+              <span><b>超等级（${esc(l.seatClass)}）</b>${lc.needsApprove ? '：请填应乘席别核定报销额（必填）' : `：自理差额 ¥${yuan(lc.selfPay)}`}</span>
+              <input data-k="approvedAmount" type="number" step="0.01" min="0" value="${l.approvedAmount ?? ''}" placeholder="核定报销额">
+            </div>`
+          : '';
+        return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${esc(l.id)}">
+          ${needsCheck && !lc.needsApprove ? `<span class="badge-check">请核对：${[warnDate && '乘车日期', warnRoute && '起讫站', warnAmt && '金额'].filter(Boolean).join(' / ')}</span>` : ''}
           <div class="card-row leg-r1">
-            <label class="cf"><span>乘车/乘机日期</span><input data-k="date" type="date" value="${l.date || ''}" class="${warnDate ? 'field-warn' : ''}"></label>
+            <label class="cf"><span>乘车/乘机日期</span><input data-k="date" type="date" value="${esc(l.date || '')}" class="${warnDate ? 'field-warn' : ''}"></label>
             <label class="cf"><span>出发地</span><input data-k="from" value="${esc(l.from)}" placeholder="如：凯里南" class="${!l.from ? 'field-warn' : ''}"></label>
             <div class="arrow-sep">→</div>
             <label class="cf"><span>到达地</span><input data-k="to" value="${esc(l.to)}" placeholder="如：贵阳北" class="${!l.to ? 'field-warn' : ''}"></label>
@@ -836,12 +867,13 @@ function renderTab() {
             <label class="cf"><span>票价 (元)</span><input data-k="amount" type="number" step="0.01" value="${l.amount || ''}" class="${warnAmt ? 'field-warn' : ''}"></label>
             <label class="cf"><span>机建/附加</span><input data-k="fee" type="number" step="0.01" value="${l.fee || ''}" placeholder="0"></label>
           </div>
+          ${overBar}
         </div>`;
       }).join('') +
         `<button type="button" class="addbtn" id="addLeg">＋ 添加行程（火车 / 飞机 / 汽车）</button>
          ${state.officialCar ? '<div class="small" style="margin-top:6px">已勾选公务派车：城市间交通费不计入报销总额，仅作审批单行程记录。</div>' : ''}`;
     }
-    bindCardRows(state.legs, '#addLeg', { mode: 'train', from: '凯里', to: '', trainNo: '', flight: '', seatClass: '二等座', amount: 0, fee: 0 });
+    bindCardRows(state.legs, '#addLeg', { mode: 'train', from: '凯里', to: '', trainNo: '', flight: '', seatClass: '二等座', amount: 0, approvedAmount: '', fee: 0 });
   } else if (activeTab === 'lodging') {
     if (!state.lodging.length) {
       box.innerHTML = `<div class="empty">暂无住宿发票。<br>拖入酒店或携程/同程代订住宿发票后自动识别金额与入住晚数。</div>
@@ -851,7 +883,7 @@ function renderTab() {
         const warnNights = !(Number(l.nights) > 0);
         const warnAmt = !(Number(l.amount) > 0);
         const needsCheck = warnNights || warnAmt;
-        return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${l.id}">
+        return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${esc(l.id)}">
           ${needsCheck ? `<span class="badge-check">请对照发票备注栏核对：${[warnNights && '住宿晚数（影响限额！）', warnAmt && '发票金额'].filter(Boolean).join(' / ')}</span>` : ''}
           <div class="card-row lodge-r1">
             <label class="cf"><span>酒店 / 宾馆名称</span><input data-k="hotel" value="${esc(l.hotel)}" placeholder="酒店名称"></label>
@@ -863,26 +895,27 @@ function renderTab() {
             </div>
           </div>
           <div class="card-row lodge-r2">
-            <label class="cf"><span>入住日期</span><input data-k="checkIn" type="date" value="${l.checkIn || ''}"></label>
-            <label class="cf"><span>离店日期</span><input data-k="checkOut" type="date" value="${l.checkOut || ''}"></label>
-            <label class="cf"><span>开票日期</span><input data-k="invoiceDate" type="date" value="${l.invoiceDate || ''}"></label>
+            <label class="cf"><span>入住日期</span><input data-k="checkIn" type="date" value="${esc(l.checkIn || '')}"></label>
+            <label class="cf"><span>离店日期</span><input data-k="checkOut" type="date" value="${esc(l.checkOut || '')}"></label>
+            <label class="cf"><span>开票日期</span><input data-k="invoiceDate" type="date" value="${esc(l.invoiceDate || '')}"></label>
+            <label class="cf"><span>住宿城市</span><input data-k="city" value="${esc(l.city || '')}" placeholder="多城可填"></label>
           </div>
         </div>`;
       }).join('') +
         `<button type="button" class="addbtn" id="addLodging">＋ 添加住宿发票</button>
-         ${calc.lodgingLimit ? `<div class="small" style="margin-top:6px">住宿限额：${calc.nightly} 元/人/天 × ${calc.isSiesta ? '0.5（午休房）' : `${calc.lodgingNights} 晚`} × ${calc.n} 人 = <b>${yuan(calc.lodgingLimit)} 元</b>${calc.lodgingTotal > calc.lodgingLimit ? `（发票 ${yuan(calc.lodgingTotal)} 元超出 ${yuan(calc.lodgingTotal - calc.lodgingLimit)} 元自理）` : '（在限额内据实报销）'}</div>` : ''}`;
+         ${calc.lodgingLimit ? `<div class="small" style="margin-top:6px">住宿总限额：<b>${yuan(calc.lodgingLimit)} 元</b>${calc.isMultiCityLodging ? '（已按各住宿城市分别核定）' : ''} ${calc.lodgingTotal > calc.lodgingLimit ? `，发票 ${yuan(calc.lodgingTotal)} 元超出 ${yuan(calc.lodgingTotal - calc.lodgingLimit)} 元自理` : '（在限额内据实报销）'}</div>` : ''}`;
     }
-    bindCardRows(state.lodging, '#addLodging', { hotel: '', checkIn: state.start || '', checkOut: state.end || '', nights: calc.nights || 1, invoiceDate: state.end || '', amount: 0, cities: [] });
+    bindCardRows(state.lodging, '#addLodging', { hotel: '', checkIn: state.start || '', checkOut: state.end || '', nights: calc.nights || 1, invoiceDate: state.end || '', city: '', amount: 0, cities: [] });
   } else if (activeTab === 'misc') {
     if (!state.misc.length) {
       box.innerHTML = `<div class="empty">暂无其他费用。<br>订票费、经批准的退票/签转费、交通意外保险费（每人次限一份）、会务注册费等可在此填报。</div>
         <button type="button" class="addbtn" id="addMisc">＋ 添加其他费用</button>`;
     } else {
-      box.innerHTML = state.misc.map((m) => `<div class="card-edit" data-id="${m.id}">
+      box.innerHTML = state.misc.map((m) => `<div class="card-edit" data-id="${esc(m.id)}">
         <div class="card-row misc-r1">
           <label class="cf"><span>费用项目名称</span><input data-k="item" value="${esc(m.item)}" placeholder="如：会务费 / 保险费"></label>
           <label class="cf"><span>金额 (元)</span><input data-k="amount" type="number" step="0.01" value="${m.amount || ''}"></label>
-          <label class="cf"><span>发生日期</span><input data-k="date" type="date" value="${m.date || ''}"></label>
+          <label class="cf"><span>发生日期</span><input data-k="date" type="date" value="${esc(m.date || '')}"></label>
           <div class="card-ops">
             ${m.fileId ? `<button type="button" class="mini-btn btn-orig" title="对照原票">原票</button>` : ''}
             <button type="button" class="fx" title="删除">✕</button>
@@ -918,8 +951,8 @@ function bindCardRows(arr, addSel, blank) {
             if (nInp) nInp.value = diff;
           }
         }
-        // 输入文本/数字时不重建卡片 DOM，避免丢失光标焦点；仅切换交通方式时重建以更新车次/航班标签
-        recompute(true, k === 'mode');
+        // 仅在切换交通方式或席别（可能触发/解除超席别核定栏）时重建卡片 DOM，避免普通打字丢光标
+        recompute(true, k === 'mode' || k === 'seatClass');
       });
     });
     const origBtn = card.querySelector('.btn-orig');
@@ -1195,6 +1228,25 @@ function loadDemo() {
   showToast('已载入示例报销数据，可切换右侧各单据查看效果');
 }
 
+async function clearAllLocalData() {
+  if (!confirm('确定彻底清除本机保存的全部草稿、历史报销记录、原票附件及常用个人信息吗？此操作不可恢复。')) return;
+  if (window.desk?.clearAllData) await window.desk.clearAllData();
+  try { localStorage.removeItem('tea.profile'); } catch { /* ignore */ }
+  state = DEFAULT_STATE();
+  manualFields = new Set();
+  undoStack = [];
+  updateUndoBtn();
+  $('historyOverlay').classList.add('hidden');
+  closeViewer();
+  showImportNotice([]);
+  syncForm();
+  renderFiles();
+  refreshHistoryCount();
+  recompute();
+  showToast('已彻底清除全部本地数据');
+  setStatus('已清空本机所有草稿、历史记录与常用信息');
+}
+
 function resetAll() {
   if ((state.files.length || state.legs.length || state.lodging.length || state.misc.length) && !confirm('确定新建空白报销单并清空当前未保存的数据吗？')) {
     return;
@@ -1271,6 +1323,7 @@ async function init() {
   $('btnOpen').onclick = openFilesDialog;
   $('btnCancelImport').onclick = () => { if (importAbortController) importAbortController.abort(); };
   $('btnHistory').onclick = openHistoryDrawer;
+  $('btnClearAllData').onclick = clearAllLocalData;
   $('btnCloseHistory').onclick = () => $('historyOverlay').classList.add('hidden');
   $('historyOverlay').onclick = (e) => { if (e.target === $('historyOverlay')) $('historyOverlay').classList.add('hidden'); };
   $('btnSaveRec').onclick = saveCurrentRecord;
@@ -1332,6 +1385,7 @@ async function init() {
       else if (action === 'export-all') exportAllDocs();
       else if (action === 'undo') performUndo();
       else if (action === 'load-demo') loadDemo();
+      else if (action === 'clear-all-data') clearAllLocalData();
     });
   }
 

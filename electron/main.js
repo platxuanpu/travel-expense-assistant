@@ -10,10 +10,25 @@ const APP_ORG = '教育技术与信息中心';
 const PKG_VERSION = require('../package.json').version;
 const SCHEME = 'app';
 const SRC_DIR = path.resolve(path.join(__dirname, '..', 'src'));
+const TEMP_PREFIXES = ['tea-pdf-', 'tea-view-', 'tea-print-', 'tea-doc-'];
 
 app.setName(APP_NAME);
 
 let mainWindow = null;
+// S-2 安全白名单：仅允许 file:read 读取用户通过系统文件对话框显式选择过的路径
+const allowedReadPaths = new Set();
+
+// ---------- S-7：启动与退出时自动清理历史残留临时文件 ----------
+function cleanupStaleTempFiles() {
+  try {
+    const tmpDir = app.getPath('temp');
+    for (const name of fs.readdirSync(tmpDir)) {
+      if (TEMP_PREFIXES.some((p) => name.startsWith(p))) {
+        try { fs.unlinkSync(path.join(tmpDir, name)); } catch { /* ignore */ }
+      }
+    }
+  } catch { /* ignore */ }
+}
 
 // ---------- 自定义协议：让页面以标准安全源加载，允许 Web Worker（OCR / PDF.js） ----------
 protocol.registerSchemesAsPrivileged([
@@ -85,8 +100,8 @@ function showAboutDialog() {
     message: `${APP_NAME} v${PKG_VERSION}`,
     detail: [
       `技术开发：${APP_ORG}`,
-      '政策依据：《黔东南州州级党政机关差旅费管理办法》（黔东南财行〔2024〕46号）及学院财务报账管理规定',
-      '隐私承诺：票据解析、文字识别（OCR）与单据生成均在本地离线完成，绝不上传任何个人票据与隐私信息。',
+      '政策版本：QDNST-2024.46-v2.1（依据黔东南财行〔2024〕46号，2024-09-25生效）',
+      '离线运行说明：应用不发起网络请求，OCR 模型与 PDF 字体资源均内置随应用本地加载；草稿与历史记录存放于本机应用数据目录，可在历史记录面板一键彻底清除。',
     ].join('\n\n'),
     buttons: ['确定'],
   });
@@ -115,6 +130,7 @@ function buildAppMenu() {
         { type: 'separator' },
         { label: '保存到历史记录', accelerator: 'CmdOrCtrl+S', click: () => sendMenuAction('save-record') },
         { label: '打开历史记录', accelerator: 'CmdOrCtrl+H', click: () => sendMenuAction('open-history') },
+        { label: '清除全部本地草稿与历史…', click: () => sendMenuAction('clear-all-data') },
         { type: 'separator' },
         { label: '打印全部单据', accelerator: 'CmdOrCtrl+P', click: () => sendMenuAction('print-all') },
         { label: '批量导出 PDF…', accelerator: 'CmdOrCtrl+Shift+E', click: () => sendMenuAction('export-all') },
@@ -158,7 +174,7 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-// ---------- 主窗口 ----------
+// ---------- 主窗口（开启 sandbox: true + will-navigate 严格锁定 app:// 协议） ----------
 function createMainWindow() {
   const isMac = process.platform === 'darwin';
   mainWindow = new BrowserWindow({
@@ -173,11 +189,18 @@ function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
   mainWindow.loadURL(`${SCHEME}://bundle/index.html`);
+
+  // S-6：禁止主窗口被拖放或链接导航至非 app:// 协议地址
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith(`${SCHEME}://bundle/`)) {
+      event.preventDefault();
+    }
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
@@ -220,7 +243,7 @@ async function renderHtmlToPdf(html, { landscape = false } = {}) {
     show: false,
     width: landscape ? 1200 : 900,
     height: landscape ? 900 : 1200,
-    webPreferences: { offscreen: false, nodeIntegration: false, contextIsolation: true },
+    webPreferences: { offscreen: false, nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
   try {
     await win.loadFile(tmpFile);
@@ -239,14 +262,20 @@ async function renderHtmlToPdf(html, { landscape = false } = {}) {
   }
 }
 
+function escapeAttr(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 function openDocWindow(html, { landscape = false, title = '文档预览' } = {}) {
   const safeTitle = String(title || '文档预览');
   const exportName = sanitizeFilename(safeTitle) + '.pdf';
+  const orientation = landscape ? 'landscape' : 'portrait';
   const toolbar = `<div id="tb" style="position:fixed;right:18px;top:14px;z-index:99;display:flex;gap:8px;padding:6px 10px;border-radius:10px;background:rgba(255,255,255,.94);box-shadow:0 4px 16px rgba(15,23,42,.14);border:1px solid #d7dfe8;font:13px -apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
-    <button onclick="docWin.print()" style="padding:6px 14px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;color:#1e293b;cursor:pointer;font-weight:500">打印</button>
-    <button onclick="docWin.exportPdf(${JSON.stringify(landscape ? 'landscape' : 'portrait')},${JSON.stringify(exportName)})" style="padding:6px 14px;border-radius:6px;border:1px solid #1f5f99;background:#1f5f99;color:#fff;cursor:pointer;font-weight:500">导出 PDF</button>
+    <button id="teaBtnPrint" type="button" style="padding:6px 14px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;color:#1e293b;cursor:pointer;font-weight:500">打印</button>
+    <button id="teaBtnExport" type="button" data-orientation="${orientation}" data-filename="${escapeAttr(exportName)}" style="padding:6px 14px;border-radius:6px;border:1px solid #1f5f99;background:#1f5f99;color:#fff;cursor:pointer;font-weight:500">导出 PDF</button>
     <style>@media print{#tb{display:none!important}} body{background:#e9edf2;margin:0;padding:24px 0}</style></div>`;
   const tmpFile = makeTempHtml('tea-view', html.replace('</body>', toolbar + '</body>'));
+  const expectedUrl = pathToFileURL(tmpFile).toString();
   const win = new BrowserWindow({
     width: landscape ? 1240 : 980,
     height: 900,
@@ -254,8 +283,12 @@ function openDocWindow(html, { landscape = false, title = '文档预览' } = {})
     backgroundColor: '#e9edf2',
     parent: mainWindow || undefined,
     modal: false,
-    webPreferences: { preload: path.join(__dirname, 'docPreload.js'), contextIsolation: true, nodeIntegration: false },
+    webPreferences: { preload: path.join(__dirname, 'docPreload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url !== expectedUrl) event.preventDefault();
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   docWindows.add(win);
   docHtmlCache.set(win.webContents, html);
   win.on('closed', () => {
@@ -279,7 +312,7 @@ ipcMain.handle('doc:print', async (_e, html, orientation) => {
     show: false,
     width: landscape ? 1200 : 900,
     height: landscape ? 900 : 1200,
-    webPreferences: { nodeIntegration: false, contextIsolation: true },
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
   try {
     await win.loadFile(tmpFile);
@@ -356,7 +389,7 @@ ipcMain.handle('doc:close', (event) => {
   if (win && !win.isDestroyed()) win.close();
 });
 
-// ---------- 文件与旧版 .doc 文本提取 ----------
+// ---------- 文件选择（白名单登记）与旧版 .doc 文本提取 ----------
 ipcMain.handle('file:pick', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow || undefined, {
     title: '选择票据与出差文件',
@@ -372,46 +405,51 @@ ipcMain.handle('file:pick', async () => {
     ],
   });
   if (canceled) return [];
+  for (const p of filePaths) {
+    allowedReadPaths.add(path.resolve(p));
+  }
   return filePaths;
 });
 
 ipcMain.handle('file:read', async (_e, filePath) => {
-  const buf = fs.readFileSync(filePath);
+  const resolved = path.resolve(String(filePath || ''));
+  if (!allowedReadPaths.has(resolved)) {
+    throw new Error('拒绝访问未经用户授权的文件路径');
+  }
+  const buf = fs.readFileSync(resolved);
   return buf.toString('base64');
 });
 
+// D-06：macOS 借助系统 textutil 离线转换 .doc；其他系统明确提示另存为 .docx / PDF（不再使用不稳定二进制启发式）
 ipcMain.handle('file:extractDoc', async (_e, b64, name) => {
-  const buf = Buffer.from(b64, 'base64');
-  // 1) macOS 上优先用系统自带 textutil 离线提取 .doc 纯文本
-  if (process.platform === 'darwin') {
-    const tmpFile = path.join(app.getPath('temp'), `tea-doc-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.doc`);
-    try {
-      fs.writeFileSync(tmpFile, buf);
-      const text = await new Promise((resolve, reject) => {
-        execFile('/usr/bin/textutil', ['-convert', 'txt', '-stdout', tmpFile], { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-          if (err) reject(err);
-          else resolve(stdout || '');
-        });
-      });
-      if (text && text.trim().length > 10) return { ok: true, text };
-    } catch {
-      // 回退到跨平台二进制 UTF-16LE/GBK 可读文本抽取
-    } finally {
-      try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
-    }
+  if (process.platform !== 'darwin') {
+    return {
+      ok: false,
+      text: '',
+      error: `老版 Word 文件（${name}）在当前系统暂不支持直接读取，请在 Word / WPS 中另存为 .docx 或 PDF 后再拖入`,
+    };
   }
-  // 2) 跨平台兜底：从 Word 97-2003 二进制流中提取连续 UTF-16LE 中文与 ASCII 文本段
+  const buf = Buffer.from(b64, 'base64');
+  const tmpFile = path.join(app.getPath('temp'), `tea-doc-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.doc`);
   try {
-    const u16 = buf.toString('utf16le');
-    const chunks = u16.match(/[\u4e00-\u9fa5\u3000-\u303f\uff00-\uffef0-9A-Za-z\-/:：，。、（ ）()《》【】\s]{6,}/g) || [];
-    const cleaned = chunks
-      .map((s) => s.replace(/\s+/g, ' ').trim())
-      .filter((s) => /[\u4e00-\u9fa5]{2,}/.test(s) && !/Microsoft Word|Normal\.dot|Times New Roman|Root Entry/i.test(s));
-    if (cleaned.length) {
-      return { ok: true, text: cleaned.join('\n') };
-    }
-  } catch { /* ignore */ }
-  return { ok: false, text: '', error: `老版 Word 文件（${name}）暂无法在当前系统直接解析，建议另存为 .docx 或 PDF 后拖入` };
+    fs.writeFileSync(tmpFile, buf);
+    const text = await new Promise((resolve, reject) => {
+      execFile('/usr/bin/textutil', ['-convert', 'txt', '-stdout', tmpFile], { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout || '');
+      });
+    });
+    if (text && text.trim().length > 10) return { ok: true, text };
+  } catch {
+    // fall through
+  } finally {
+    try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+  }
+  return {
+    ok: false,
+    text: '',
+    error: `老版 Word 文件（${name}）未能读取有效文本，建议另存为 .docx 或 PDF 后拖入`,
+  };
 });
 
 // ---------- 草稿与历史报销记录持久化 ----------
@@ -453,7 +491,6 @@ ipcMain.handle('records:save', (_e, record, attachments) => {
   const filesDir = path.join(recDir, 'files');
   fs.mkdirSync(filesDir, { recursive: true });
 
-  // 持久化原始票据二进制，方便财务退单打开时仍可并排查看原票与拼版打印
   const storedFiles = {};
   if (Array.isArray(attachments)) {
     for (const att of attachments) {
@@ -526,6 +563,18 @@ ipcMain.handle('records:delete', (_e, rawId) => {
   return true;
 });
 
+// S-4：一键彻底清除本机所有草稿、历史记录与原票附件
+ipcMain.handle('records:clearAll', () => {
+  try {
+    const dir = path.join(app.getPath('userData'), 'records');
+    if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    return true;
+  } catch {
+    return false;
+  }
+});
+
 // ---------- 系统工具 ----------
 ipcMain.handle('shell:showItem', (_e, p) => {
   if (p) shell.showItemInFolder(p);
@@ -546,12 +595,17 @@ ipcMain.handle('app:info', () => ({
 
 // ---------- 生命周期 ----------
 app.whenReady().then(() => {
+  cleanupStaleTempFiles();
   registerProtocol();
   buildAppMenu();
   createMainWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
   });
+});
+
+app.on('will-quit', () => {
+  cleanupStaleTempFiles();
 });
 
 app.on('window-all-closed', () => {

@@ -7,7 +7,7 @@
 //   5. collage  = 电子发票 A4 拼版附件（每页 2 张，按明细顺序排列）
 // ============================================================
 import { compute, travelersList, legsByDate, MODE_LABEL } from './compute.js';
-import { RULES, levelLabel } from './rules.js';
+import { RULES, POLICY_META, levelLabel } from './rules.js';
 import { fmtDate, KIND_LABEL } from './parse.js';
 
 export const DOC_LIST = [
@@ -18,7 +18,13 @@ export const DOC_LIST = [
   { id: 'collage', name: '电子发票拼版附件', shortName: '发票拼版', orientation: 'portrait', pad: [26, 26], optional: true },
 ];
 
-const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const esc = (s) => String(s ?? '')
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+  .replace(/'/g, '&#39;');
+const safeImgSrc = (u) => (/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(String(u || '')) ? String(u) : '');
 export const yuan = (v) => (Number(v) || 0).toFixed(2).replace(/\.00$/, '');
 const yuan2 = (v) => (Number(v) || 0).toFixed(2);
 const DXA = 567; // 1cm = 567 dxa
@@ -239,7 +245,9 @@ export function detailForm(state) {
     const from = legs.length ? legs[0].from || '' : (day === state.start ? '凯里' : '');
     const to = legs.length ? legs[legs.length - 1].to || '' : (day === state.end ? '凯里' : '');
     const kinds = [...new Set(legs.map((l) => (l.mode === 'train' && /^[GDC]/.test(l.trainNo || '') ? '高铁/动车' : (l.mode === 'plane' ? '飞机' : MODE_LABEL[l.mode] || ''))))].filter(Boolean).join('、');
-    const fare = state.officialCar || c.scope === 'kailiCity' ? 0 : legs.reduce((a, l) => a + (Number(l.amount) || 0) + (Number(l.fee) || 0), 0);
+    const fare = state.officialCar || c.scope === 'kailiCity'
+      ? 0
+      : legs.reduce((a, l) => a + (c.legClaims[l.id]?.claimedTotal ?? ((Number(l.amount) || 0) + (Number(l.fee) || 0))), 0);
     const mealAmt = mealDaySet.has(day) ? c.mRate * c.n : 0;
     const transitAmt = transitDaySet.has(day) ? c.tRate * c.n : 0;
     const lodgingAmt = c.scope === 'kailiCity' ? 0 : (lodgingByNight[day] || 0);
@@ -269,7 +277,9 @@ export function detailForm(state) {
 
   for (const l of undatedLegs) {
     const dt = dparts(l.date);
-    const fare = state.officialCar || c.scope === 'kailiCity' ? 0 : (Number(l.amount) || 0) + (Number(l.fee) || 0);
+    const fare = state.officialCar || c.scope === 'kailiCity'
+      ? 0
+      : (c.legClaims[l.id]?.claimedTotal ?? ((Number(l.amount) || 0) + (Number(l.fee) || 0)));
     const kind = l.mode === 'train' && /^[GDC]/.test(l.trainNo || '') ? '高铁/动车' : (MODE_LABEL[l.mode] || '');
     allRows.push(`<tr class="dr" style="${rowH(380)}">
       <td class="fill nw sm">${dt.y}</td><td class="fill nw sm">${dt.m}</td><td class="fill nw sm">${dt.d}</td>
@@ -370,12 +380,19 @@ export function pasteForm(state) {
 
   const groups = [];
   if (activeLegs.length) {
-    const amt = activeLegs.reduce((a, l) => a + (Number(l.amount) || 0) + (Number(l.fee) || 0), 0);
+    const amt = c.transport;
     groups.push({
       item: '城市间交通费票据（车票/机票）',
       count: activeLegs.length,
       amount: amt,
-      lines: activeLegs.map((l) => `${fmtDate(l.date) || ''} ${l.from || ''}→${l.to || ''} ${l.trainNo || l.flight || ''} ${l.seatClass || ''} ${yuan2((Number(l.amount) || 0) + (Number(l.fee) || 0))}元`.replace(/\s+/g, ' ').trim()),
+      lines: activeLegs.map((l) => {
+        const lc = c.legClaims[l.id];
+        const rawTotal = (Number(l.amount) || 0) + (Number(l.fee) || 0);
+        const amtText = lc && lc.overClass && lc.selfPay > 0
+          ? `票面${yuan2(rawTotal)}元（核定${yuan2(lc.claimedTotal)}元）`
+          : `${yuan2(rawTotal)}元`;
+        return `${fmtDate(l.date) || ''} ${l.from || ''}→${l.to || ''} ${l.trainNo || l.flight || ''} ${l.seatClass || ''} ${amtText}`.replace(/\s+/g, ' ').trim();
+      }),
     });
   }
   if (activeLodging.length) {
@@ -462,7 +479,7 @@ export function listForm(state) {
   <h3 style="font-size:11.5pt;margin:3mm 0 1mm">核对提示</h3>
   <ul>${warnHtml}</ul>
   <div class="sig"><span>制单：</span><span>部门负责人：</span><span>日期：</span></div>
-  <div class="note small">政策依据：《黔东南州州级党政机关差旅费管理办法》（黔东南财行〔2024〕46号）及其附件1-1/1-2；《黔东南理工职业学院财务管理实施细则（试行）》；《财务报账管理规定（试行）》。</div>`;
+  <div class="note small">政策依据：《黔东南州州级党政机关差旅费管理办法》（黔东南财行〔2024〕46号）及其附件1-1/1-2；《黔东南理工职业学院财务管理实施细则（试行）》；《财务报账管理规定（试行）》｜政策版本：${esc(POLICY_META.version)}（${esc(POLICY_META.effectiveDate)}生效）· 模板 ${esc(POLICY_META.templateVersion)}</div>`;
   return wrap('portrait', '12mm 14mm', body, '.doc th{border:1px solid #000;font-weight:600;text-align:center;background:#f3f3f3;padding:1.5mm}.doc td{padding:1.5mm 2mm}');
 }
 
@@ -521,9 +538,10 @@ export function collageForm(state) {
     const pair = ordered.slice(p * 2, p * 2 + 2);
     const slots = pair.map((item, idx) => {
       const no = p * 2 + idx + 1;
+      const src = safeImgSrc(item.file.previewUrl);
       return `<div class="inv-slot">
         <div class="inv-cap"><span><b>#${no} ${esc(item.tag)}</b> · ${esc(item.file.name)}</span><span>${esc(item.summary)}</span></div>
-        <div class="inv-img-wrap"><img src="${item.file.previewUrl}" alt="${esc(item.file.name)}"></div>
+        <div class="inv-img-wrap">${src ? `<img src="${src}" alt="${esc(item.file.name)}">` : '<span class="small">图像格式无效</span>'}</div>
       </div>`;
     }).join('');
     bodies.push(`

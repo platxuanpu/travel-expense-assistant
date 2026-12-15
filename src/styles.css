@@ -77,13 +77,8 @@ button.link-btn { border: none; background: none; padding: 0 3px; color: var(--p
 body.platform-mac #topbar { padding-left: 84px; }
 #topbar button, #topbar .ready-badge { -webkit-app-region: no-drag; }
 
-.brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.logo-badge {
-  width: 30px; height: 30px; border-radius: 8px;
-  background: linear-gradient(155deg, #2163a1 0%, #14426e 100%);
-  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
-  box-shadow: 0 1px 3px rgba(20, 66, 110, .24);
-}
+.brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.logo-svg { width: 32px; height: 32px; display: block; flex-shrink: 0; }
 .brand-text { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
 .brand-text b { font-size: 14.5px; letter-spacing: .2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ver { font-size: 11px; color: var(--muted); background: #f1f5f9; padding: 1px 6px; border-radius: 99px; }
@@ -311,8 +306,21 @@ body.platform-mac #topbar { padding-left: 84px; }
 .card-row.leg-r1 { grid-template-columns: 124px minmax(0, 1fr) 14px minmax(0, 1fr) auto; }
 .card-row.leg-r2 { grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr) 86px 76px; }
 .card-row.lodge-r1 { grid-template-columns: minmax(0, 1.7fr) 74px 92px auto; }
-.card-row.lodge-r2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr); }
+.card-row.lodge-r2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, .9fr); }
 .card-row.misc-r1 { grid-template-columns: minmax(0, 1.5fr) 92px 124px auto; }
+.overclass-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 6px 8px; border-radius: 6px;
+  background: var(--err-bg); border: 1px solid var(--err-bd);
+  font-size: 11.5px; color: var(--err);
+}
+.overclass-bar.approved { background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn); }
+.overclass-bar input {
+  width: 96px; padding: 3px 6px; font-size: 12px;
+  border: 1px solid var(--err); border-radius: 5px; background: #fff; color: var(--text);
+}
+.overclass-bar.approved input { border-color: #d97706; }
+.drawer-head-ops { display: flex; gap: 6px; align-items: center; }
 
 .cf { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cf span { font-size: 10.5px; color: var(--muted); white-space: nowrap; }

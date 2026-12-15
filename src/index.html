@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' app: data: blob:; worker-src 'self' app: blob:; connect-src 'self' app: data: blob:; font-src 'self' app: data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' app:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' app: data: blob:; worker-src 'self' app: blob:; connect-src 'self' app: data: blob:; font-src 'self' app: data:">
 <title>黔东南理工差旅报销助手</title>
 <link rel="stylesheet" href="styles.css">
 <script src="vendor/tesseract/tesseract.min.js"></script>
@@ -11,19 +11,10 @@
 <body>
 <header id="topbar">
   <div class="brand">
-    <span class="logo-badge" aria-hidden="true">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-        <rect x="4" y="2.5" width="13" height="17" rx="2.5" fill="#fff" opacity="0.95"/>
-        <rect x="6.5" y="6" width="8" height="2" rx="1" fill="#164a78"/>
-        <rect x="6.5" y="10" width="6.5" height="1.5" rx="0.75" fill="#94a3b8"/>
-        <rect x="6.5" y="13" width="5" height="1.5" rx="0.75" fill="#94a3b8"/>
-        <circle cx="17.5" cy="17" r="4.8" fill="#168a5c" stroke="#fff" stroke-width="1.3"/>
-        <path d="M15.4 17.1l1.4 1.4 2.8-3" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-      </svg>
-    </span>
+    <img class="logo-svg" src="assets/logo.svg" width="32" height="32" alt="黔东南理工差旅报销助手 Logo">
     <div class="brand-text">
       <b>黔东南理工差旅报销助手</b>
-      <span class="ver" id="ver">v2.0.0</span>
+      <span class="ver" id="ver">v2.1.0</span>
     </div>
   </div>
   <div class="toolbar">
@@ -50,7 +41,7 @@
     <div class="panel-scroll">
       <div class="form">
         <div class="field-group-title">人员与职级</div>
-        <label><span>出差人（多人用逗号分隔）</span><input id="fTravelers" placeholder="例如：张三, 李四"></label>
+        <label><span>出差人（多人逗号分隔，不同职级可括号标注）</span><input id="fTravelers" placeholder="如：张明, 李华 或 王某(州级), 李某"></label>
         <div class="grid2">
           <label><span>部门</span><input id="fDepartment" placeholder="如：教务处"></label>
           <label><span>填单人</span><input id="fFiller" placeholder="默认首位出差人"></label>
@@ -215,7 +206,10 @@
   <div class="drawer">
     <div class="drawer-head">
       <b>历史报销记录（财务退单可直接打开修改重出）</b>
-      <button id="btnCloseHistory" class="mini-btn">关闭</button>
+      <div class="drawer-head-ops">
+        <button id="btnClearAllData" class="mini-btn danger" title="彻底清除本机保存的所有草稿、历史记录与原票附件">清空全部本地数据</button>
+        <button id="btnCloseHistory" class="mini-btn">关闭</button>
+      </div>
     </div>
     <div id="historyList" class="drawer-body"></div>
   </div>

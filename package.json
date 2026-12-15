@@ -1,7 +1,7 @@
 {
   "name": "travel-expense-assistant",
   "productName": "黔东南理工差旅报销助手",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "黔东南理工差旅报销助手 — 差旅票据离线识别与报销单据自动生成桌面工具（技术开发：教育技术与信息中心）",
   "main": "electron/main.js",
   "author": {
@@ -18,7 +18,7 @@
     "prebuild": "node scripts/vendor.js && npm test",
     "dist:mac": "npm run prebuild && electron-builder --mac --arm64 --x64",
     "dist:win": "npm run prebuild && electron-builder --win --x64",
-    "dist": "npm run prebuild && electron-builder --mac --arm64 --x64 --win --x64"
+    "dist": "npm run dist:mac && npm run dist:win"
   },
   "devDependencies": {
     "electron": "^33.2.0",
