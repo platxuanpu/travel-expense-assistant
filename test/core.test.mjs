@@ -368,7 +368,7 @@ test('parse.classify, extractDoc, OFD & D-06 GBK TXT 解码', () => {
 test('forms & D-09: 大写金额、35天3页分页、单引号转义与非法图片URL拦截', () => {
   assert.equal(rmbUpper(0), '零元整');
   assert.equal(rmbUpper(1347), '壹仟叁佰肆拾柒元整');
-  assert.equal(rmbUpper(4269.3), '肆仟贰佰陆拾玖元叁角');
+  assert.equal(rmbUpper(4269.3), '肆仟贰佰陆拾玖元叁角整');
 
   const st = {
     travelers: "张'明", level: 'county', department: '教务处',
@@ -396,7 +396,7 @@ test('forms & D-09: 大写金额、35天3页分页、单引号转义与非法图
   assert.ok(det.bodies.join('').includes('市内交通<br>会务注册费'));
 
   const paste = pasteForm(st);
-  assert.equal(paste.bodies.length, 2);
+  assert.equal(paste.bodies.length, 1);
 
   const col = collageForm(st);
   const colHtml = col.bodies.join('');

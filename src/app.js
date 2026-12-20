@@ -7,6 +7,7 @@ import {
   processFile,
   expandZipFile,
   analyzeText,
+  extractByKind,
   SUPPORTED_EXT_RE,
   KIND_LABEL,
   normalizeText,
@@ -65,6 +66,9 @@ const DEFAULT_STATE = () => ({
   filler: '',
   fillDate: today(),
   invoiceCountOverride: '',
+  routeDisplayMode: 'direct',
+  routeNameMode: 'station',
+  pasteAmountMode: 'claimed',
   notes: '',
   legs: [],
   lodging: [],
@@ -89,6 +93,7 @@ const FIELDS = [
   'travelers', 'companions', 'level', 'department', 'purpose', 'basisDoc', 'destination',
   'scopeOverride', 'start', 'end', 'officialCar', 'meetingFullBoard',
   'allowNoTicket', 'homeVisitDays', 'filler', 'fillDate', 'invoiceCountOverride',
+  'routeDisplayMode', 'routeNameMode', 'pasteAmountMode',
   'notes', 'carType',
 ];
 const F = {
@@ -97,7 +102,9 @@ const F = {
   scopeOverride: 'fScope', start: 'fStart', end: 'fEnd',
   officialCar: 'fOfficialCar', meetingFullBoard: 'fMeeting', allowNoTicket: 'fAllowNoTicket',
   homeVisitDays: 'fHomeVisit', filler: 'fFiller', fillDate: 'fFillDate',
-  invoiceCountOverride: 'fInvoiceCount', notes: 'fNotes', carType: 'fCarType',
+  invoiceCountOverride: 'fInvoiceCount',
+  routeDisplayMode: 'fRouteDisplayMode', routeNameMode: 'fRouteNameMode', pasteAmountMode: 'fPasteAmountMode',
+  notes: 'fNotes', carType: 'fCarType',
 };
 
 // ---------------- 撤销栈 & 草稿自动保存 ----------------
@@ -144,22 +151,47 @@ function updateUndoBtn() {
   if (btn) btn.disabled = undoStack.length === 0;
 }
 
+function gcDraftPreviews() {
+  if (!window.desk?.gcDraftFiles) return;
+  const activeIds = state.files.filter((f) => f && !f.ignored && f.previewUrl && f.previewUrl.length >= 300000).map((f) => f.id);
+  window.desk.gcDraftFiles(activeIds).catch(() => {});
+}
+
 function scheduleDraftSave() {
   if (!window.desk?.saveDraft) return;
   clearTimeout(draftTimer);
-  draftTimer = setTimeout(() => {
+  draftTimer = setTimeout(async () => {
+    const slimFiles = [];
+    const keptDiskIds = [];
+    for (const f of state.files) {
+      let previewUrl = f.previewUrl || '';
+      let hasDiskPreview = false;
+      if (previewUrl.length >= 300000 && window.desk?.saveDraftFile) {
+        const ok = await window.desk.saveDraftFile(f.id, previewUrl).catch(() => false);
+        if (ok) {
+          hasDiskPreview = true;
+          previewUrl = '';
+          keptDiskIds.push(f.id);
+        }
+      }
+      slimFiles.push({
+        ...f,
+        rawB64: '',
+        previewUrl,
+        hasDiskPreview,
+      });
+    }
     const slim = {
       state: {
         ...state,
-        files: state.files.map((f) => ({
-          ...f,
-          rawB64: '',
-          previewUrl: f.previewUrl && f.previewUrl.length < 300000 ? f.previewUrl : '',
-        })),
+        files: slimFiles,
       },
       manualFields: [...manualFields],
     };
     window.desk.saveDraft(slim).catch(() => {});
+    if (window.desk?.gcDraftFiles) {
+      window.desk.gcDraftFiles(keptDiskIds).catch(() => {});
+    }
   }, 800);
 }
 
@@ -230,9 +262,11 @@ function setField(k, v) {
     }
   }
   if (k === 'meetingFullBoard') {
-    const d = calc ? calc.days : 0;
-    if (v && d > 0) { state.mealDays = Math.min(2, d); state.transitDays = Math.min(2, d); }
-    else { state.mealDays = null; state.transitDays = null; }
+    // P1-02：保持 mealDays/transitDays 为 null，交由 compute.js 纯函数按往返 2 天实时封顶
+    state.mealDays = null;
+    state.transitDays = null;
+    manualFields.delete('mealDays');
+    manualFields.delete('transitDays');
     syncForm();
   }
   if (k === 'officialCar') {
@@ -431,58 +465,93 @@ async function handleFiles(rawList) {
       signal,
     });
 
-    Object.assign(entry, {
-      kind: res.kind,
-      reason: res.reason,
-      hash: res.hash,
-      bizKey: res.bizKey,
-      bizKeyStrength: res.bizKeyStrength || 'none',
-      data: res.data,
-      text: res.text,
-      pages: res.pages,
-      ocr: res.ocr,
-      ocrTruncated: res.ocrTruncated,
-      previewUrl: res.previewUrl,
-      rawB64: res.rawB64,
-      error: res.error,
-      status: res.error ? 'error' : 'done',
-    });
-
-    if (entry.error) {
-      errCount += 1;
-    } else {
-      // D-03 分级去重：强键（文件哈希 / 发票号码）自动拦截；弱键（同车次同价无发票号）保留并标“疑似重复”防误杀同行人
+    // 辅助函数：对单个文件条目执行分级去重与入账
+    const finalizeEntry = (item) => {
+      if (item.error) {
+        errCount += 1;
+        return;
+      }
       const strongDup = state.files.find((other) =>
-        other.id !== entry.id &&
+        other.id !== item.id &&
         other.status === 'done' &&
         !other.duplicateOf &&
         !other.ignored &&
-        ((entry.hash && other.hash === entry.hash) ||
-          (entry.bizKey && entry.bizKeyStrength === 'strong' && other.bizKey === entry.bizKey))
+        ((item.hash && other.hash === item.hash) ||
+          (item.bizKey && item.bizKeyStrength === 'strong' && other.bizKey === item.bizKey))
       );
       if (strongDup) {
-        entry.duplicateOf = strongDup.name;
+        item.duplicateOf = strongDup.name;
         dupCount += 1;
-        notices.push(`已自动拦截重复票据：${entry.name}（与“${strongDup.name}”文件或发票号完全一致）`);
+        notices.push(`已自动拦截重复票据：${item.name}（与“${strongDup.name}”文件或发票号完全一致）`);
       } else {
-        const weakDup = entry.bizKey && entry.bizKeyStrength === 'weak'
+        const weakDup = item.bizKey && item.bizKeyStrength === 'weak'
           ? state.files.find((other) =>
-              other.id !== entry.id &&
+              other.id !== item.id &&
               other.status === 'done' &&
               !other.duplicateOf &&
               !other.ignored &&
-              other.bizKey === entry.bizKey
+              other.bizKey === item.bizKey
             )
           : null;
         if (weakDup) {
-          entry.suspectedDuplicateOf = weakDup.name;
-          notices.push(`疑似重复（已保留以防误杀同行人）：${entry.name} 与“${weakDup.name}”车次/酒店及金额相同但未读出发票号，请核对后决定保留或忽略`);
+          item.suspectedDuplicateOf = weakDup.name;
+          notices.push(`疑似重复（已保留以防误杀同行人）：${item.name} 与“${weakDup.name}”车次/酒店及金额相同但未读出发票号，请核对后决定保留或忽略`);
         }
-        mergeFileToEntries(entry);
+        mergeFileToEntries(item);
       }
-      if (entry.ocrTruncated) {
-        notices.push(`${entry.name} 页数较多，为防卡顿仅对前 3 页扫描件进行了文字识别`);
+      if (item.ocrTruncated) {
+        notices.push(`${item.name} 页数较多，为防卡顿仅对前 3 页扫描件进行了文字识别`);
       }
+    };
+
+    if (!res.error && Array.isArray(res.subTickets) && res.subTickets.length >= 2) {
+      // P1-03：多页合并 PDF 自动拆分为独立子票据
+      const baseIdx = state.files.indexOf(entry);
+      if (baseIdx >= 0) state.files.splice(baseIdx, 1);
+      const baseName = entry.name.replace(/\.pdf$/i, '');
+      res.subTickets.forEach((sub, si) => {
+        const subEntry = {
+          ...entry,
+          id: uid(),
+          name: `${baseName}_第${sub.page}页.pdf`,
+          kind: sub.kind,
+          subType: sub.subType || '',
+          reason: sub.reason,
+          hash: si === 0 ? res.hash : `${res.hash}_p${sub.page}`,
+          bizKey: sub.bizKey || '',
+          bizKeyStrength: sub.bizKeyStrength || 'none',
+          data: sub.data || {},
+          text: sub.text || '',
+          pages: (sub.pages || [sub.page]).length,
+          ocr: res.ocr,
+          previewUrl: sub.previewUrl || '',
+          rawB64: si === 0 ? res.rawB64 : '',
+          error: '',
+          status: 'done',
+        };
+        state.files.push(subEntry);
+        finalizeEntry(subEntry);
+      });
+      notices.push(`已自动拆分多页合并 PDF「${entry.name}」为 ${res.subTickets.length} 张独立票据`);
+    } else {
+      Object.assign(entry, {
+        kind: res.kind,
+        subType: res.subType || '',
+        reason: res.reason,
+        hash: res.hash,
+        bizKey: res.bizKey,
+        bizKeyStrength: res.bizKeyStrength || 'none',
+        data: res.data,
+        text: res.text,
+        pages: res.pages,
+        ocr: res.ocr,
+        ocrTruncated: res.ocrTruncated,
+        previewUrl: res.previewUrl,
+        rawB64: res.rawB64,
+        error: res.error,
+        status: res.error ? 'error' : 'done',
+      });
+      finalizeEntry(entry);
     }
     renderFiles();
     recomputeAutoMeta();
@@ -500,13 +569,15 @@ function mergeFileToEntries(f) {
   const d = f.data || {};
   switch (f.kind) {
     case 'train':
-    case 'plane': {
+    case 'plane':
+    case 'ship': {
       if (state.legs.some((l) => l.fileId === f.id)) break;
       state.legs.push({
         id: uid(),
         fileId: f.id,
         mode: f.kind,
         date: d.date || '',
+        time: d.time || '',
         invoiceDate: d.invoiceDate || '',
         invoiceNo: d.invoiceNo || '',
         from: d.from || '',
@@ -514,6 +585,8 @@ function mergeFileToEntries(f) {
         trainNo: d.trainNo || '',
         flight: d.flight || '',
         seatClass: d.seatClass || '',
+        passenger: d.passenger || '',
+        travelerLevel: '',
         amount: d.amount || 0,
         approvedAmount: '',
         fee: d.fee || 0,
@@ -529,6 +602,7 @@ function mergeFileToEntries(f) {
         fileId: f.id,
         mode: bus ? 'bus' : 'car',
         date: d.date || '',
+        time: d.time || '',
         invoiceDate: d.invoiceDate || '',
         invoiceNo: d.invoiceNo || '',
         from: d.from || '',
@@ -536,6 +610,8 @@ function mergeFileToEntries(f) {
         trainNo: '',
         flight: '',
         seatClass: '',
+        passenger: '',
+        travelerLevel: '',
         amount: d.amount || 0,
         fee: 0,
         missingFields: d.amount ? [] : ['amount'],
@@ -610,16 +686,15 @@ function reclassifyFile(fileId, newKind) {
     f.ignored = false;
     f.duplicateOf = '';
     f.kind = newKind;
-    // 用对应解析器重新抽取结构化字段
-    const re = analyzeText(f.text || '', f.name);
-    if (re.kind === newKind) {
-      f.data = re.data;
-    } else {
-      // 保留已有金额/日期并适配目标类别
-      const prevAmt = f.data?.amount || re.data?.amount || 0;
-      const prevDate = f.data?.date || f.data?.invoiceDate || re.data?.date || '';
-      f.data = { ...re.data, amount: prevAmt, date: prevDate };
-    }
+    // P1-04：按用户指定类别强制执行目标提取器（即使此前被拦截为不予报销/红冲/未知，也保留人工兜底通道）
+    const prevAmt = f.data?.amount || 0;
+    const prevDate = f.data?.date || f.data?.invoiceDate || '';
+    const extracted = extractByKind(newKind, f.text || '');
+    f.data = {
+      ...extracted,
+      amount: extracted.amount || prevAmt,
+      date: extracted.date || prevDate,
+    };
     mergeFileToEntries(f);
   }
   recomputeAutoMeta();
@@ -636,6 +711,7 @@ function removeFile(f) {
   state.lodging = state.lodging.filter((l) => l.fileId !== f.id);
   state.misc = state.misc.filter((m) => m.fileId !== f.id);
   if (activeViewerFileId === f.id) closeViewer();
+  gcDraftPreviews();
   recomputeAutoMeta();
   syncForm();
   renderFiles();
@@ -646,11 +722,14 @@ function removeFile(f) {
 const RECLASSIFY_OPTIONS = [
   ['train', '火车票'],
   ['plane', '飞机票'],
+  ['ship', '轮船票'],
   ['lodging', '住宿发票'],
-  ['transport-other', '汽车/交通'],
+  ['transport-other', '长途汽车'],
   ['invoice-other', '其他费用'],
   ['doc', '出差通知'],
   ['dining', '餐费(不计)'],
+  ['non-reimbursable', '不予报销(不计)'],
+  ['void-red', '红冲作废(不计)'],
   ['reference', '参考(不计)'],
   ['ignored', '忽略此文件'],
 ];
@@ -664,7 +743,7 @@ function renderFiles() {
   box.innerHTML = '';
   for (const f of state.files) {
     const el = document.createElement('div');
-    const isWarn = !f.error && !f.duplicateOf && !f.ignored && (f.kind === 'unknown' || f.kind === 'dining' || Boolean(f.suspectedDuplicateOf));
+    const isWarn = !f.error && !f.duplicateOf && !f.ignored && (f.kind === 'unknown' || f.kind === 'dining' || f.kind === 'non-reimbursable' || f.kind === 'void-red' || Boolean(f.suspectedDuplicateOf));
     el.className = 'fcard' + (f.status === 'error' ? ' err' : f.duplicateOf || f.ignored ? ' dup' : isWarn ? ' warn-card' : '');
 
     const extLabel = /\.pdf$/i.test(f.name) ? 'PDF' : /\.ofd$/i.test(f.name) ? 'OFD' : /\.(jpe?g|png|bmp|webp|tiff?)$/i.test(f.name) ? '图' : /\.docx?$/i.test(f.name) ? 'W' : /\.xlsx?$/i.test(f.name) ? '表' : 'TXT';
@@ -679,7 +758,7 @@ function renderFiles() {
     ].filter(Boolean);
 
     const curVal = f.ignored ? 'ignored' : (RECLASSIFY_OPTIONS.some((o) => o[0] === f.kind) ? f.kind : 'ignored');
-    const selClass = f.error ? 'is-err' : f.kind === 'doc' ? 'is-doc' : f.kind === 'dining' ? 'is-dining' : '';
+    const selClass = f.error ? 'is-err' : (f.kind === 'non-reimbursable' || f.kind === 'void-red') ? 'is-reject' : f.kind === 'doc' ? 'is-doc' : f.kind === 'dining' ? 'is-dining' : '';
 
     el.innerHTML = `
       <div class="ficon">${extLabel}</div>
@@ -779,7 +858,7 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
   }[calc.scope] || '待判定';
   const west = calc.mRate === 120;
   const lodgingText = calc.nightly
-    ? `${loc.areaName} 限额 <b>${calc.nightly}</b> 元/人/天（${levelLabel(state.level)}）`
+    ? `${loc.areaName} 限额 <b>${calc.nightly}</b> 元/人/天（${levelLabel(calc.primaryLevel)}）`
     : '住宿限额：请填写准确的省/市名称';
   $('scopeInfo').innerHTML = `区域：<b>${scopeText}</b>${state.scopeOverride !== 'auto' ? '（手动）' : ''} · 伙食 <b>${calc.mRate}</b> 元/天${west ? '（藏青新）' : ''} · 市内交通 <b>${calc.tRate}</b> 元/天${state.officialCar ? '（公务派车不报）' : ''}<br>${lodgingText} · 共 ${calc.nights} 晚`;
 
@@ -838,7 +917,8 @@ function renderTab() {
         const warnDate = !l.date;
         const warnAmt = !l.amount && !l.fee;
         const warnRoute = !l.from || !l.to;
-        const needsCheck = warnDate || warnAmt || warnRoute || lc.needsApprove;
+        const outRange = Boolean(state.start && state.end && l.date && (daysBetween(l.date, state.start) > 4 || daysBetween(state.end, l.date) > 4));
+        const needsCheck = warnDate || warnAmt || warnRoute || lc.needsApprove || outRange || lc.ambiguousMixedClass;
         const codeKey = l.mode === 'plane' ? 'flight' : 'trainNo';
         const codeVal = l.mode === 'plane' ? (l.flight || l.trainNo || '') : (l.trainNo || '');
         const overBar = lc.overClass && !state.officialCar
@@ -847,16 +927,23 @@ function renderTab() {
               <input data-k="approvedAmount" type="number" step="0.01" min="0" value="${l.approvedAmount ?? ''}" placeholder="核定报销额">
             </div>`
           : '';
+        const extraBadges = [
+          warnDate && '乘车日期',
+          warnRoute && '起讫站',
+          warnAmt && '金额',
+          outRange && '日期疑属别次行程',
+          lc.ambiguousMixedClass && '合单请指定乘车人/职级',
+        ].filter(Boolean).join(' / ');
         return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${esc(l.id)}">
-          ${needsCheck && !lc.needsApprove ? `<span class="badge-check">请核对：${[warnDate && '乘车日期', warnRoute && '起讫站', warnAmt && '金额'].filter(Boolean).join(' / ')}</span>` : ''}
+          ${needsCheck && !lc.needsApprove ? `<span class="badge-check">请核对：${extraBadges}</span>` : ''}
           <div class="card-row leg-r1">
-            <label class="cf"><span>乘车/乘机日期</span><input data-k="date" type="date" value="${esc(l.date || '')}" class="${warnDate ? 'field-warn' : ''}"></label>
+            <label class="cf"><span>乘车/乘机日期</span><input data-k="date" type="date" value="${esc(l.date || '')}" class="${warnDate || outRange ? 'field-warn' : ''}"></label>
             <label class="cf"><span>出发地</span><input data-k="from" value="${esc(l.from)}" placeholder="如：凯里南" class="${!l.from ? 'field-warn' : ''}"></label>
             <div class="arrow-sep">→</div>
             <label class="cf"><span>到达地</span><input data-k="to" value="${esc(l.to)}" placeholder="如：贵阳北" class="${!l.to ? 'field-warn' : ''}"></label>
             <div class="card-ops">
               ${l.fileId ? `<button type="button" class="mini-btn btn-orig" title="在右侧并排对照原票">原票</button>` : ''}
-              <button type="button" class="fx" title="删除此行程">✕</button>
+              <button type="button" class="fx" title="删除此行程并忽略关联票据">✕</button>
             </div>
           </div>
           <div class="card-row leg-r2">
@@ -867,6 +954,18 @@ function renderTab() {
             <label class="cf"><span>席别 / 舱位</span><input data-k="seatClass" value="${esc(l.seatClass)}" placeholder="如：二等座"></label>
             <label class="cf"><span>票价 (元)</span><input data-k="amount" type="number" step="0.01" value="${l.amount || ''}" class="${warnAmt ? 'field-warn' : ''}"></label>
             <label class="cf"><span>机建/附加</span><input data-k="fee" type="number" step="0.01" value="${l.fee || ''}" placeholder="0"></label>
+          </div>
+          <div class="card-row leg-r3">
+            <label class="cf"><span>乘车人（合单选填）</span><input data-k="passenger" value="${esc(l.passenger || '')}" placeholder="自动匹配职级"></label>
+            <label class="cf"><span>适用职级</span>
+              <select data-k="travelerLevel">
+                <option value="" ${!l.travelerLevel ? 'selected' : ''}>自动匹配</option>
+                <option value="county" ${l.travelerLevel === 'county' ? 'selected' : ''}>县级及以下</option>
+                <option value="prefecture" ${l.travelerLevel === 'prefecture' ? 'selected' : ''}>州级及相当职务</option>
+                <option value="provincial" ${l.travelerLevel === 'provincial' ? 'selected' : ''}>省级及相当职务</option>
+              </select>
+            </label>
+            <label class="cf"><span>发车/起飞时刻</span><input data-k="time" type="time" value="${esc(l.time || '')}"></label>
           </div>
           ${overBar}
         </div>`;
@@ -909,12 +1008,12 @@ function renderTab() {
     bindCardRows(state.lodging, '#addLodging', { hotel: '', checkIn: state.start || '', checkOut: state.end || '', nights: calc.nights || 1, invoiceDate: state.end || '', city: '', amount: 0, cities: [] });
   } else if (activeTab === 'misc') {
     if (!state.misc.length) {
-      box.innerHTML = `<div class="empty">暂无其他费用。<br>订票费、经批准的退票/签转费、交通意外保险费（每人次限一份）、会务注册费等可在此填报。</div>
+      box.innerHTML = `<div class="empty">暂无其他费用。<br>会务注册费、培训费等合规差旅杂费可在此填报。<br><span class="small">说明：退改签费、订票费、交通意外保险费及市内打车票按学院规定不予报销。</span></div>
         <button type="button" class="addbtn" id="addMisc">＋ 添加其他费用</button>`;
     } else {
       box.innerHTML = state.misc.map((m) => `<div class="card-edit" data-id="${esc(m.id)}">
         <div class="card-row misc-r1">
-          <label class="cf"><span>费用项目名称</span><input data-k="item" value="${esc(m.item)}" placeholder="如：会务费 / 保险费"></label>
+          <label class="cf"><span>费用项目名称</span><input data-k="item" value="${esc(m.item)}" placeholder="如：会务注册费 / 培训费"></label>
           <label class="cf"><span>金额 (元)</span><input data-k="amount" type="number" step="0.01" value="${m.amount || ''}"></label>
           <label class="cf"><span>发生日期</span><input data-k="date" type="date" value="${esc(m.date || '')}"></label>
           <div class="card-ops">
@@ -924,7 +1023,7 @@ function renderTab() {
         </div>
       </div>`).join('') +
         `<button type="button" class="addbtn" id="addMisc">＋ 添加其他费用</button>
-         <div class="small" style="margin-top:6px">提示：伙食补助已按天包干，个人餐饮消费票据一般不计入杂费。</div>`;
+         <div class="small" style="margin-top:6px">提示：伙食补助与市内交通已按天包干，个人餐饮、市内打车、退改签及保险费不计入报销范围。</div>`;
     }
     bindCardRows(state.misc, '#addMisc', { item: '', amount: 0, date: state.start || '' });
   } else {
@@ -960,8 +1059,24 @@ function bindCardRows(arr, addSel, blank) {
     if (origBtn) origBtn.onclick = () => openViewer(item.fileId);
     card.querySelector('.fx').onclick = () => {
       pushUndo(true);
+      const removedFileId = item.fileId || '';
       const i = arr.indexOf(item);
       if (i >= 0) arr.splice(i, 1);
+      // P1-01：若该明细关联的原文件已无其他明细引用，同步标记忽略并重算元数据与清理草稿缓存图
+      if (removedFileId) {
+        const stillUsed =
+          state.legs.some((l) => l.fileId === removedFileId) ||
+          state.lodging.some((l) => l.fileId === removedFileId) ||
+          state.misc.some((m) => m.fileId === removedFileId);
+        if (!stillUsed) {
+          const rf = state.files.find((f) => f.id === removedFileId);
+          if (rf) rf.ignored = true;
+        }
+      }
+      gcDraftPreviews();
+      recomputeAutoMeta();
+      syncForm();
+      renderFiles();
       recompute(true);
     };
   });
@@ -1039,7 +1154,7 @@ function getExportableDocs(includeCollage = true) {
   return DOC_LIST.filter((d) => {
     if (d.id === 'collage') {
       if (!includeCollage) return false;
-      return state.files.some((f) => !f.duplicateOf && !f.ignored && f.previewUrl && ['train', 'plane', 'lodging', 'transport-other', 'invoice-other'].includes(f.kind));
+      return state.files.some((f) => !f.duplicateOf && !f.ignored && ['train', 'plane', 'ship', 'lodging', 'transport-other', 'invoice-other'].includes(f.kind));
     }
     return true;
   });
@@ -1148,7 +1263,10 @@ async function openHistoryDrawer() {
       card.querySelector('.btn-del-rec').onclick = async () => {
         if (!confirm('确定删除这条历史报销记录及其保存的原票附件吗？')) return;
         await window.desk.deleteRecord(id);
-        if (state.recordId === id) state.recordId = '';
+        if (state.recordId === id) {
+          state.recordId = '';
+          gcDraftPreviews();
+        }
         openHistoryDrawer();
       };
     });
@@ -1257,6 +1375,7 @@ function resetAll() {
   state = DEFAULT_STATE();
   Object.assign(state, p);
   manualFields = new Set();
+  if (window.desk?.clearDraftFiles) window.desk.clearDraftFiles().catch(() => {});
   closeViewer();
   showImportNotice([]);
   syncForm();
@@ -1288,6 +1407,15 @@ async function init() {
       if (hasWork) {
         state = { ...DEFAULT_STATE(), ...ds };
         manualFields = new Set(draft.data.manualFields || []);
+        // P1-06：恢复落盘在 records/draft_files/ 中的高清预览图
+        if (window.desk?.loadDraftFile) {
+          for (const f of state.files || []) {
+            if (f && f.hasDiskPreview && !f.previewUrl) {
+              const url = await window.desk.loadDraftFile(f.id).catch(() => '');
+              if (url) f.previewUrl = url;
+            }
+          }
+        }
         setStatus('已自动恢复上次未完成的报销草稿');
       }
     }
@@ -1344,6 +1472,7 @@ async function init() {
   $('btnPrintDoc').onclick = () => printDocs([activeDoc]);
   $('btnExportDoc').onclick = () => exportSingleDoc(activeDoc);
   $('btnOpenDoc').onclick = () => {
+    if (!ensureCanExport()) return;
     const doc = DOC_LIST.find((d) => d.id === activeDoc);
     window.desk?.preview(toHtml(renderDoc(activeDoc, state)), doc.orientation, doc.name);
   };

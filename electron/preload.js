@@ -17,9 +17,13 @@ contextBridge.exposeInMainWorld('desk', {
   openPath: (p) => ipcRenderer.invoke('shell:openPath', p),
   info: () => ipcRenderer.invoke('app:info'),
 
-  // 草稿与历史记录本地持久化（含一键清除全部本地数据 S-4）
+  // 草稿与历史记录本地持久化（含草稿大图落盘回收 P1-06 & 一键清除全部本地数据 S-4）
   loadDraft: () => ipcRenderer.invoke('records:loadDraft'),
   saveDraft: (payload) => ipcRenderer.invoke('records:saveDraft', payload),
+  saveDraftFile: (fileId, dataUrl) => ipcRenderer.invoke('records:saveDraftFile', fileId, dataUrl),
+  loadDraftFile: (fileId) => ipcRenderer.invoke('records:loadDraftFile', fileId),
+  gcDraftFiles: (activeIds) => ipcRenderer.invoke('records:gcDraftFiles', activeIds),
+  clearDraftFiles: () => ipcRenderer.invoke('records:clearDraftFiles'),
   listRecords: () => ipcRenderer.invoke('records:list'),
   saveRecord: (record, attachments) => ipcRenderer.invoke('records:save', record, attachments),
   loadRecord: (id) => ipcRenderer.invoke('records:load', id),

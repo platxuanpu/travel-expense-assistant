@@ -271,7 +271,7 @@ function openDocWindow(html, { landscape = false, title = '文档预览' } = {})
   const exportName = sanitizeFilename(safeTitle) + '.pdf';
   const orientation = landscape ? 'landscape' : 'portrait';
   const toolbar = `<div id="tb" style="position:fixed;right:18px;top:14px;z-index:99;display:flex;gap:8px;padding:6px 10px;border-radius:10px;background:rgba(255,255,255,.94);box-shadow:0 4px 16px rgba(15,23,42,.14);border:1px solid #d7dfe8;font:13px -apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
-    <button id="teaBtnPrint" type="button" style="padding:6px 14px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;color:#1e293b;cursor:pointer;font-weight:500">打印</button>
+    <button id="teaBtnPrint" type="button" data-orientation="${orientation}" style="padding:6px 14px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;color:#1e293b;cursor:pointer;font-weight:500">打印</button>
     <button id="teaBtnExport" type="button" data-orientation="${orientation}" data-filename="${escapeAttr(exportName)}" style="padding:6px 14px;border-radius:6px;border:1px solid #1f5f99;background:#1f5f99;color:#fff;cursor:pointer;font-weight:500">导出 PDF</button>
     <style>@media print{#tb{display:none!important}} body{background:#e9edf2;margin:0;padding:24px 0}</style></div>`;
   const tmpFile = makeTempHtml('tea-view', html.replace('</body>', toolbar + '</body>'));
@@ -365,8 +365,9 @@ ipcMain.handle('doc:exportBatch', async (_e, docs, folderSuggestion) => {
   return { dir: targetDir, files: exported };
 });
 
-ipcMain.handle('doc:printInWindow', (event) => {
-  event.sender.print({ silent: false, printBackground: true }, () => {});
+ipcMain.handle('doc:printInWindow', (event, orientation) => {
+  const landscape = orientation === 'landscape';
+  event.sender.print({ silent: false, printBackground: true, landscape }, () => {});
 });
 
 ipcMain.handle('doc:exportCurrentWindow', async (event, orientation, defaultName) => {
@@ -452,7 +453,81 @@ ipcMain.handle('file:extractDoc', async (_e, b64, name) => {
   };
 });
 
-// ---------- 草稿与历史报销记录持久化 ----------
+// ---------- 草稿与历史报销记录持久化（含 P1-06 draft_files 落盘与垃圾回收） ----------
+function getDraftFilesDir() {
+  const dir = path.join(getRecordsDir(), 'draft_files');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+ipcMain.handle('records:saveDraftFile', (_e, rawFileId, dataUrl) => {
+  try {
+    const id = safeId(rawFileId);
+    const m = String(dataUrl || '').match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/);
+    if (!id || !m) return false;
+    const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
+    const dir = getDraftFilesDir();
+    // 清理同 id 旧扩展名文件
+    for (const old of fs.readdirSync(dir)) {
+      if (old.startsWith(`${id}.`)) {
+        try { fs.unlinkSync(path.join(dir, old)); } catch { /* ignore */ }
+      }
+    }
+    fs.writeFileSync(path.join(dir, `${id}.${ext}`), Buffer.from(m[2], 'base64'));
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('records:loadDraftFile', (_e, rawFileId) => {
+  try {
+    const id = safeId(rawFileId);
+    if (!id) return '';
+    const dir = path.join(getRecordsDir(), 'draft_files');
+    if (!fs.existsSync(dir)) return '';
+    const match = fs.readdirSync(dir).find((f) => f.startsWith(`${id}.`));
+    if (!match) return '';
+    const ext = path.extname(match).slice(1).toLowerCase();
+    const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+    const b64 = fs.readFileSync(path.join(dir, match)).toString('base64');
+    return `data:${mime};base64,${b64}`;
+  } catch {
+    return '';
+  }
+});
+
+ipcMain.handle('records:gcDraftFiles', (_e, activeIds) => {
+  try {
+    const dir = path.join(getRecordsDir(), 'draft_files');
+    if (!fs.existsSync(dir)) return 0;
+    const keep = new Set((Array.isArray(activeIds) ? activeIds : []).map(safeId).filter(Boolean));
+    let removed = 0;
+    for (const f of fs.readdirSync(dir)) {
+      const idPart = path.basename(f, path.extname(f));
+      if (!keep.has(idPart)) {
+        try {
+          fs.unlinkSync(path.join(dir, f));
+          removed += 1;
+        } catch { /* ignore */ }
+      }
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+});
+
+ipcMain.handle('records:clearDraftFiles', () => {
+  try {
+    const dir = path.join(getRecordsDir(), 'draft_files');
+    if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+});
+
 ipcMain.handle('records:loadDraft', () => {
   try {
     const draftPath = path.join(getRecordsDir(), 'draft.json');

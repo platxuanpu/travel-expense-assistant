@@ -365,6 +365,19 @@ body.platform-mac #topbar { padding-left: 84px; }
 .doc-tabs button:hover { background: #f1f5f9; color: var(--text); }
 .doc-tabs button.on { background: var(--primary); color: #fff; font-weight: 500; }
 .doc-actions { display: flex; gap: 5px; flex-shrink: 0; }
+.doc-opts-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 4px 12px; border-bottom: 1px solid var(--line); background: #f8fafc;
+  flex-shrink: 0; font-size: 11px; color: var(--muted);
+}
+.opt-pill { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.opt-pill select {
+  font: inherit; font-size: 11px; color: var(--text);
+  padding: 1px 4px; border: 1px solid var(--line); border-radius: 5px;
+  background: #fff; cursor: pointer;
+}
+.card-row.leg-r3 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 82px; margin-top: 2px; }
+.fkind-sel.is-reject { background: var(--err-bg); border-color: var(--err-bd); color: var(--err); }
 
 .block-banner {
   padding: 8px 12px; background: var(--err-bg); border-bottom: 1px solid var(--err-bd);

@@ -16,6 +16,7 @@ tmp/
 .env.*
 !.env.example
 records/
+records/draft_files/
 *.pdf
 *.ofd
 *.zip

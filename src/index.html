@@ -14,7 +14,7 @@
     <img class="logo-svg" src="assets/logo.svg" width="32" height="32" alt="黔东南理工差旅报销助手 Logo">
     <div class="brand-text">
       <b>黔东南理工差旅报销助手</b>
-      <span class="ver" id="ver">v2.1.3</span>
+      <span class="ver" id="ver">v2.2.0</span>
     </div>
   </div>
   <div class="toolbar">
@@ -173,6 +173,26 @@
       <div class="doc-bar">
         <div class="doc-tabs" id="docTabs"></div>
         <span id="docHint" class="small doc-hint-inline"></span>
+      </div>
+      <div class="doc-opts-bar">
+        <label class="opt-pill"><span>中转写法</span>
+          <select id="fRouteDisplayMode" title="切换中转联程在审批单与明细表中的写法">
+            <option value="direct">首尾直达</option>
+            <option value="chain">中转链分段</option>
+          </select>
+        </label>
+        <label class="opt-pill"><span>站点格式</span>
+          <select id="fRouteNameMode" title="切换起讫地点显示票面站名/机场名还是规范城市名">
+            <option value="station">票面站点</option>
+            <option value="city">标准城市</option>
+          </select>
+        </label>
+        <label class="opt-pill"><span>粘贴口径</span>
+          <select id="fPasteAmountMode" title="超限额/超席别时切换粘贴单统一汇总口径">
+            <option value="claimed">实报凭证额</option>
+            <option value="raw">原票票面额</option>
+          </select>
+        </label>
       </div>
       <div id="blockBanner" class="block-banner hidden"></div>
       <div id="previewWrap">

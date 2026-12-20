@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   test:
@@ -29,6 +29,8 @@ jobs:
     needs: test
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: false
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,6 +43,7 @@ jobs:
         with:
           name: macos-installers
           path: release/*.dmg
+          if-no-files-found: error
 
   build-win:
     name: 构建 Windows (x64 Setup + Portable)
@@ -59,16 +62,28 @@ jobs:
         with:
           name: windows-installers
           path: release/*.exe
+          if-no-files-found: error
 
   publish-release:
     name: 发布 GitHub Release
     needs: [build-mac, build-win]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: 生成 SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd artifacts
+          for f in macos-installers/*.dmg windows-installers/*.exe; do
+            sum=$(sha256sum "$f" | awk '{print $1}')
+            echo "$sum  $(basename "$f")"
+          done > SHA256SUMS.txt
+          cat SHA256SUMS.txt
       - name: Publish Release Assets
         uses: softprops/action-gh-release@v2
         with:
@@ -76,3 +91,4 @@ jobs:
           files: |
             artifacts/macos-installers/*.dmg
             artifacts/windows-installers/*.exe
+            artifacts/SHA256SUMS.txt
