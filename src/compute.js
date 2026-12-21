@@ -48,11 +48,19 @@ const GENERIC_OTA_NAME_RE = /^(?:携程|同程|美团|飞猪|艺龙|去哪儿|�
 function normalizeHotelCore(raw) {
   return String(raw || '')
     .replace(/\s+/g, '')
+    .replace(/[（(][^）)]{0,10}(?:分?店|门店|总店|旗舰店)[）)]/g, '')
     .replace(/[()（）·\-_.,，。]/g, '')
+    .replace(/\*?住宿服务\*?|代订住宿费?|代订房费?|住宿费|房费|客房费?/g, '')
     .replace(/(?:股份)?有限(?:责任)?公司.*$/, '')
     .replace(/(?:酒店管理|管理|餐饮|旅游|服务|商务|文化)?(?:分公司|分店|门店|营业部)?$/, '')
     .replace(/(?:国际)?(?:大酒店|酒店|宾馆|旅馆|大饭店|饭店|民宿|客栈|度假村|招待所|公寓|旅社|山庄)$/, '')
     .trim();
+}
+
+function normalizeHotelGroupCore(raw) {
+  const c = normalizeHotelCore(raw);
+  if (!c || c.length < 2 || GENERIC_OTA_NAME_RE.test(c)) return '';
+  return c;
 }
 
 function isHotelNameMatched(a, b) {
@@ -596,10 +604,47 @@ export function compute(state) {
     }
     let count;
     if (n > 1 && bucket.length > 1) {
-      // 多人合单且有多张无入住日期发票：按最大单张晚数去重，防止人数平方级膨胀
-      missingLodgingDatesForGroup = true;
-      const maxN = Math.max(...bucket.map((m) => m.span));
-      count = tripNights > 0 ? Math.min(maxN, tripNights) : Math.max(1, maxN);
+      // 多人合单且存在未填入住日期票据：
+      // 1) 按标准化酒店核心名分组（忽略公司后缀/分店/代订房费等噪词；无有效酒店名保守归入同一组）
+      // 2) 同酒店组内按显式日期并集与组内单张最大晚数去重（严守 P0-04 防多人分票晚数翻倍）
+      // 3) 不同酒店组之间允许累加晚数，并统一受总行程过夜数 tripNights 封顶（支持多人接力入住不同酒店）
+      const hotelGroups = [];
+      let unnamedGroup = null;
+      for (const m of bucket) {
+        const core = normalizeHotelGroupCore(m.item.hotel);
+        if (!core) {
+          if (!unnamedGroup) {
+            unnamedGroup = { core: '', repName: '', members: [] };
+            hotelGroups.push(unnamedGroup);
+          }
+          unnamedGroup.members.push(m);
+        } else {
+          let grp = hotelGroups.find((g) => g.core && isHotelNameMatched(g.repName, m.item.hotel));
+          if (!grp) {
+            grp = { core, repName: m.item.hotel, members: [] };
+            hotelGroups.push(grp);
+          }
+          grp.members.push(m);
+        }
+      }
+      let groupNightsSum = 0;
+      let anyMultiSameHotelUndated = false;
+      for (const grp of hotelGroups) {
+        const grpExplicit = new Set();
+        for (const m of grp.members) {
+          if (m.hasCheckIn) for (const d of m.dateSet) grpExplicit.add(d);
+        }
+        const grpUndated = grp.members.filter((m) => !m.hasCheckIn);
+        if (grp.members.length > 1 && grpUndated.length > 0) {
+          anyMultiSameHotelUndated = true;
+        }
+        const grpMax = Math.max(...grp.members.map((m) => m.span));
+        groupNightsSum += Math.max(grpExplicit.size, grpMax);
+      }
+      if (anyMultiSameHotelUndated) {
+        missingLodgingDatesForGroup = true;
+      }
+      count = tripNights > 0 ? Math.min(groupNightsSum, tripNights) : Math.max(1, groupNightsSum);
     } else {
       const sumN = bucket.reduce((a, m) => a + m.span, 0);
       count = tripNights > 0 ? Math.min(sumN, tripNights) : Math.max(1, sumN);
@@ -1195,7 +1240,11 @@ export function compute(state) {
       ? `（${fmtDate(l.checkIn)} 至 ${fmtDate(l.checkOut)}，${l.nights || effectiveNights} 晚）`
       : l.nights ? `（${l.nights} 晚）` : '';
     const selfPay = fromCents(Math.max(0, m.amtCents - claimCents));
-    const bdText = m?.breakdown?.citeText ? `（${m.breakdown.citeText}）` : '';
+    const bdFormula = m?.breakdown?.formulaText || '';
+    const bdPage = m?.breakdown?.sourcePage
+      ? `，依据：${m.loc?.sourceDoc || '黔东南财行〔2024〕46号'} ${m.breakdown.sourcePage.replace(/[（(]/g, '·').replace(/[）)]/g, '')}`
+      : '';
+    const bdText = bdFormula ? `（${bdFormula}${bdPage}）` : '';
     items.push({
       group: '住宿费',
       name: `住宿费 ${l.hotel || ''}${l.city ? `[${l.city}]` : ''}${stayLabel}`.trim(),

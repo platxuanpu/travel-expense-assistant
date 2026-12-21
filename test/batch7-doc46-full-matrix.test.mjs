@@ -13,6 +13,7 @@ import {
   searchLodgingStandards,
 } from '../src/rules.js';
 import { compute, parseTravelers, syncFolioDatesToLodging } from '../src/compute.js';
+import { listForm } from '../src/forms.js';
 import { extractLodging, findCities } from '../src/parse.js';
 
 function isoFromDayOfYear(year, dayIndex) {
@@ -477,4 +478,109 @@ test('batch7.universal.undated_multicity_and_folio: 多城无入住日票按剩�
   assert.equal(afterSync.lodgingLimit, 1800, '4晚海口12月旺季限额应为 1800 元');
   assert.equal(afterSync.lodgingClaim, 1750, '1750 <= 1800 全额实报');
   assert.equal(afterSync.hasUnconfirmedNightsOverLimit, false);
+});
+
+test('batch7.v232.relay_hotels_and_list_parens: 多人混编无日期接力酒店晚数准确累加 + P0-04严防翻倍 + 清单住宿行零多余右括号', () => {
+  // 1) 混编接力酒店（P1 回归）：1 州级(650) + 1 科级(450) 海口 12 月 4 晚（12-07~12-11）
+  //    酒店A（12-09~12-11，2晚）+ 酒店B（不同酒店，无入离店日期，2晚）→ 有效住宿晚数 = 4，总限额 = (650+450)×4 = 4400 元
+  const relayState = {
+    travelers: '测试甲(州级)',
+    companions: '测试乙(科级)',
+    purpose: '跨省专项调研',
+    level: 'section',
+    destination: '海南省海口市',
+    start: '2026-12-07',
+    end: '2026-12-11',
+    fillDate: '2026-12-11',
+    legs: [
+      { id: 'l1', mode: 'plane', date: '2026-12-07', from: '贵阳', to: '海口', seatClass: '经济舱', amount: 700 },
+      { id: 'l2', mode: 'plane', date: '2026-12-11', from: '海口', to: '贵阳', seatClass: '经济舱', amount: 680 },
+    ],
+    lodging: [
+      { id: 'ha', hotel: '海口秀英云海大酒店有限公司', checkIn: '2026-12-09', checkOut: '2026-12-11', nights: 2, amount: 2100 },
+      { id: 'hb', hotel: '海口美兰清风宾馆', checkIn: '', checkOut: '', nights: 2, amount: 2050 },
+    ],
+    misc: [],
+    files: [],
+  };
+  const relay = compute(relayState);
+  assert.equal(relay.lodgingNights, 4, '不同酒店接力入住应累计为 4 晚');
+  assert.equal(relay.lodgingLimit, 4400, '1州级+1科级海口12月旺季4晚限额应为 (650+450)*4 = 4400 元');
+  assert.equal(relay.lodgingClaim, 4150, '4150 <= 4400 应全额实报');
+  assert.deepEqual(relay.lodgingDetails[1]?.assignedDates, ['2026-12-07', '2026-12-08'], '无日期接力酒店B应分配剩余空档 12-07/12-08');
+
+  // 2) 多人双酒店各自双票：2 人 4 晚行程，酒店 A 两张 2 晚票 + 酒店 B 两张 2 晚票 → 酒店 A 去重 2 晚 + 酒店 B 去重 2 晚 = 合计 4 晚
+  const dualEach = compute({
+    travelers: '测试甲(州级) 测试乙(科级)',
+    purpose: '学术交流',
+    level: 'section',
+    destination: '海南省海口市',
+    start: '2026-12-07',
+    end: '2026-12-11',
+    fillDate: '2026-12-11',
+    legs: [{ id: 'l1', mode: 'plane', date: '2026-12-07', from: '贵阳', to: '海口', seatClass: '经济舱', amount: 700 }],
+    lodging: [
+      { id: 'a1', hotel: '海口云海大酒店有限公司', checkIn: '', checkOut: '', nights: 2, amount: 1000 },
+      { id: 'a2', hotel: '海口云海大酒店分店', checkIn: '', checkOut: '', nights: 2, amount: 1000 },
+      { id: 'b1', hotel: '代订房费-海口清风宾馆', checkIn: '', checkOut: '', nights: 2, amount: 1000 },
+      { id: 'b2', hotel: '海口清风宾馆有限公司', checkIn: '', checkOut: '', nights: 2, amount: 1000 },
+    ],
+    misc: [],
+    files: [],
+  });
+  assert.equal(dualEach.lodgingNights, 4, '双酒店各自双票：A组去重2晚 + B组去重2晚 = 4晚');
+  assert.equal(dualEach.lodgingLimit, 4400);
+  assert.equal(dualEach.lodgingClaim, 4000);
+
+  // 3) P0-04 严防回退：2 人 4 晚行程，同一家酒店开出两张无日期 2 晚票 → 仍严格去重为 2 晚，绝不膨胀成 4 晚
+  const sameHotelTwo = compute({
+    travelers: '测试甲(州级) 测试乙(科级)',
+    purpose: '公务调研',
+    level: 'section',
+    destination: '海南省海口市',
+    start: '2026-12-07',
+    end: '2026-12-11',
+    fillDate: '2026-12-11',
+    legs: [{ id: 'l1', mode: 'plane', date: '2026-12-07', from: '贵阳', to: '海口', seatClass: '经济舱', amount: 700 }],
+    lodging: [
+      { id: 's1', hotel: '海口云海大酒店有限公司', checkIn: '', checkOut: '', nights: 2, amount: 1200 },
+      { id: 's2', hotel: '海口云海大酒店（一店）', checkIn: '', checkOut: '', nights: 2, amount: 1200 },
+    ],
+    misc: [],
+    files: [],
+  });
+  assert.equal(sameHotelTwo.lodgingNights, 2, '同酒店两张无日期2晚票严禁膨胀为4晚');
+  assert.equal(sameHotelTwo.lodgingLimit, 2200, '按2晚核算限额 (650+450)*2 = 2200 元');
+  assert.equal(sameHotelTwo.lodgingClaim, 2200);
+
+  // 3b) 2 人 2 晚行程无论几家酒店均严格封顶 2 晚
+  const capTwoNights = compute({
+    travelers: '测试甲(州级) 测试乙(科级)',
+    purpose: '短期出差',
+    level: 'section',
+    destination: '海南省海口市',
+    start: '2026-12-07',
+    end: '2026-12-09',
+    fillDate: '2026-12-09',
+    legs: [{ id: 'l1', mode: 'plane', date: '2026-12-07', from: '贵阳', to: '海口', seatClass: '经济舱', amount: 700 }],
+    lodging: [
+      { id: 'c1', hotel: '海口云海大酒店', checkIn: '', checkOut: '', nights: 2, amount: 1000 },
+      { id: 'c2', hotel: '海口清风宾馆', checkIn: '', checkOut: '', nights: 2, amount: 1000 },
+    ],
+    misc: [],
+    files: [],
+  });
+  assert.equal(capTwoNights.lodgingNights, 2, '2晚行程无论几家酒店严格封顶2晚');
+  assert.equal(capTwoNights.lodgingLimit, 2200);
+
+  // 4) 清单括号格式校验：《差旅费报销清单》住宿行 basis 及最终渲染 HTML 不含重复右括号 “））” 或 “))”
+  const lodgingItems = relay.items.filter((i) => i.group === '住宿费');
+  assert.equal(lodgingItems.length, 2);
+  for (const it of lodgingItems) {
+    assert.ok(!/[）)]{2}/.test(it.name), `住宿清单名称不应出现多余右括号: ${it.name}`);
+    assert.ok(!/[）)]{2}/.test(it.basis), `住宿清单依据不应出现多余右括号: ${it.basis}`);
+  }
+  const listRendered = listForm(relayState);
+  const listBody = listRendered.body || '';
+  assert.ok(!listBody.includes('））') && !listBody.includes('))'), '《差旅费报销清单》HTML 不应包含 “））” 或 “))”');
 });
