@@ -10,8 +10,10 @@ import {
   RULES,
   TRANSPORT_LEVEL,
   locate,
+  resolveLodgingLocation,
   levelLabel,
-  normalizeLevelTier,
+  resolvePolicyTier,
+  policyTierIndex,
   isWestThree,
   extractCleanCity,
   getLodgingStandardForDate,
@@ -263,17 +265,12 @@ export function allocateCents(totalCents, weights) {
   return out;
 }
 
-const LEVEL_ALIAS = [
-  ['provincial', /^(?:省级|省部级|省|正省|正省级|副省|副省级|省级及相当职务|省级及相当职务人员)$/],
-  ['prefecture', /^(?:州级|厅级|厅局级|院领导|厅|正厅|正厅级|副厅|副厅级|正州|正州级|副州|副州级|院长|副院长|党委书记|校领导|州级及相当职务|州级及相当职务人员|厅局级及相当职务|厅局级及相当职务人员)$/],
-  ['county', /^(?:县级|县级及以下|县级及以下人员|县处级|县处级及以下|正县|正县级|副县|副县级|处级|正处|正处级|副处|副处级|处长|副处长|科级|正科|正科级|副科|副科级|科长|副科长|科员|一般|一般人员|普通|其余人员|教职工|教师|普通教师|专任教师|辅导员|行政|教辅|助教|讲师|高级讲师|副教授|教授|二级教授|三级教授|四级教授|研究员|副研究员|工程师|高级工程师)$/],
-];
-
 /**
- * 解析出差人及可选独立职级
+ * 解析出差人及可选独立职级（统一走 rules.js 的唯一权威函数 resolvePolicyTier）
  * 支持 "王某(州级) 李某(县级)"、"张领导（厅级），李老师（讲师）"、"张三 李四" 等多种分隔混排
  */
 export function parseTravelers(raw, defaultLevel = 'county') {
+  const defTier = resolvePolicyTier(defaultLevel, 'county');
   const s = String(raw || '').trim();
   if (!s) return [];
   const out = [];
@@ -283,12 +280,7 @@ export function parseTravelers(raw, defaultLevel = 'county') {
     const name = m[1].trim();
     if (!name) continue;
     const lvTxt = (m[2] || '').trim().replace(/\s+/g, '');
-    if (lvTxt) {
-      const hit = LEVEL_ALIAS.find(([, pat]) => pat.test(lvTxt));
-      out.push({ name, level: hit ? hit[0] : defaultLevel });
-    } else {
-      out.push({ name, level: defaultLevel });
-    }
+    out.push({ name, level: lvTxt ? resolvePolicyTier(lvTxt, defTier) : defTier });
   }
   return out;
 }
@@ -331,7 +323,7 @@ export function combinedTravelersText(state) {
 }
 
 export function travelersList(state) {
-  return parseTravelers(combinedTravelersText(state), state.level).map((t) => t.name);
+  return parseTravelers(combinedTravelersText(state), resolvePolicyTier(state.level, 'county')).map((t) => t.name);
 }
 
 export function tripDays(state) {
@@ -341,7 +333,7 @@ export function tripDays(state) {
 }
 
 export function levelIndex(level) {
-  return { provincial: 0, prefecture: 1, county: 2 }[normalizeLevelTier(level)] ?? 2;
+  return policyTierIndex(level);
 }
 
 /**
@@ -351,7 +343,7 @@ export function isLegOverClass(leg, level = 'county') {
   if (!leg) return false;
   const cls = (leg.seatClass || '').trim();
   if (!cls) return false;
-  const allowedRank = TRANSPORT_LEVEL.levelRank[normalizeLevelTier(level)] ?? 3;
+  const allowedRank = TRANSPORT_LEVEL.levelRank[resolvePolicyTier(level, 'county')] ?? 3;
   if (leg.mode === 'train') {
     const rank = TRANSPORT_LEVEL.trainClassRank[cls];
     return Boolean(rank && rank < allowedRank);
@@ -374,7 +366,7 @@ export const MODE_LABEL = {
 };
 
 export function compute(state) {
-  const defaultLevel = normalizeLevelTier(state.level || 'county');
+  const defaultLevel = resolvePolicyTier(state.level || 'county', 'county');
   const travelerObjs = parseTravelers(combinedTravelersText(state), defaultLevel);
   const travelers = travelerObjs.map((t) => t.name);
   const effectiveTravelers = travelerObjs.length ? travelerObjs : [{ name: '', level: defaultLevel }];
@@ -429,7 +421,7 @@ export function compute(state) {
   for (const l of legs) {
     const rawFareCents = Math.max(0, toCents(l.amount));
     const feeCents = Math.max(0, toCents(l.fee));
-    const explicitLevel = l.travelerLevel ? normalizeLevelTier(l.travelerLevel) : '';
+    const explicitLevel = l.travelerLevel ? resolvePolicyTier(l.travelerLevel, 'county') : '';
     const matchedTraveler = !explicitLevel && l.passenger ? matchTravelerByPassenger(l.passenger, effectiveTravelers) : null;
     const explicitOrMatched = Boolean(explicitLevel || matchedTraveler);
     const checkLevel = explicitLevel || (matchedTraveler ? matchedTraveler.level : (hasMixedLevels ? highestLevel : primaryLevel));
@@ -541,8 +533,8 @@ export function compute(state) {
         itemNights = lodging.length === 1 && tripNights > 0 ? tripNights : 1;
       }
     }
-    const itemLoc = l.city ? locate(l.city) : (l.hotel ? locate(l.hotel) : loc);
-    const resolvedLoc = itemLoc && itemLoc.lodging ? itemLoc : loc;
+    // 统一走 rules.js 通用城市归属与省名继承解析器（杜绝“海南迎宾馆/四川宾馆”等仅含省名发票反向降级覆盖具体目的地）
+    const resolvedLoc = resolveLodgingLocation(l.city, l.hotel, loc);
     const hasCheckIn = Boolean(l.checkIn && /^\d{4}-\d{2}-\d{2}/.test(l.checkIn));
     if (!hasCheckIn && resolvedLoc?.peak) missingLodgingCheckInForSeason = true;
     const span = itemCalendarSpan(l, itemNights, tripNights);
@@ -565,6 +557,7 @@ export function compute(state) {
       span,
       hasCheckIn,
       dateSet,
+      assignedDates: [...dateSet].sort(),
       loc: resolvedLoc,
       areaKey: resolvedLoc?.areaName || '__default__',
       nightlySumCents,
@@ -577,7 +570,17 @@ export function compute(state) {
     };
   });
 
-  // 统计某个住宿组（单城全集或某城分桶）的实际去重日历日期数组（按实际入住日期排序）
+  // 全行程日历晚列表与已明确占用日期集合（供多酒店/多城中无入住日票据按剩余空档精准分配真实日期）
+  const tripCalendar = state.start && /^\d{4}-\d{2}-\d{2}/.test(state.start) && tripNights > 0
+    ? makeConsecutiveDates(state.start, tripNights)
+    : [];
+  const globalExplicitDates = new Set();
+  for (const m of lodgingMeta) {
+    if (m.hasCheckIn) for (const d of m.dateSet) globalExplicitDates.add(d);
+  }
+  const remainingTripDates = tripCalendar.filter((d) => !globalExplicitDates.has(d));
+
+  // 统计某个住宿组（单城全集或某城分桶）的实际去重日历日期数组（按实际入住日期排序 + 空档精准补齐）
   const calcBucketDates = (bucket) => {
     if (!bucket.length) return [];
     const allHaveIn = bucket.every((m) => m.hasCheckIn);
@@ -586,6 +589,10 @@ export function compute(state) {
       for (const m of bucket) for (const d of m.dateSet) union.add(d);
       const sorted = [...union].sort();
       return tripNights > 0 && sorted.length > tripNights ? sorted.slice(0, tripNights) : sorted;
+    }
+    const explicitUnion = new Set();
+    for (const m of bucket) {
+      if (m.hasCheckIn) for (const d of m.dateSet) explicitUnion.add(d);
     }
     let count;
     if (n > 1 && bucket.length > 1) {
@@ -597,8 +604,49 @@ export function compute(state) {
       const sumN = bucket.reduce((a, m) => a + m.span, 0);
       count = tripNights > 0 ? Math.min(sumN, tripNights) : Math.max(1, sumN);
     }
-    const anchor = bucket.find((m) => m.hasCheckIn)?.item?.checkIn || state.start || '';
-    return makeConsecutiveDates(anchor, count);
+    const neededUndated = Math.max(0, count - explicitUnion.size);
+    const picked = [];
+    while (picked.length < neededUndated && remainingTripDates.length > 0) {
+      picked.push(remainingTripDates.shift());
+    }
+    if (picked.length < neededUndated) {
+      const remNeed = neededUndated - picked.length;
+      const anchor = state.start && /^\d{4}-\d{2}-\d{2}/.test(state.start)
+        ? state.start.slice(0, 10)
+        : (bucket.find((m) => m.hasCheckIn)?.item?.checkIn?.slice(0, 10) || '');
+      if (anchor) {
+        let cur = anchor;
+        let guard = 0;
+        while (picked.length < neededUndated && guard < 120) {
+          if (!explicitUnion.has(cur) && !picked.includes(cur)) picked.push(cur);
+          cur = isoAddLocal(cur, 1);
+          guard += 1;
+        }
+      } else {
+        for (let i = 0; i < remNeed; i++) picked.push('');
+      }
+    }
+    const combined = [...explicitUnion, ...picked];
+    combined.sort((a, b) => {
+      if (a && b) return a.localeCompare(b);
+      if (a) return -1;
+      if (b) return 1;
+      return 0;
+    });
+    // 回写本桶内无入住日期票据的分配日期，供卡片标准展示与校验使用
+    let pIdx = 0;
+    for (const m of bucket) {
+      if (!m.hasCheckIn) {
+        const take = Math.max(1, Math.min(m.span, picked.length - pIdx));
+        m.assignedDates = picked.slice(pIdx, pIdx + take);
+        if (!m.assignedDates.length) m.assignedDates = combined.slice(0, Math.max(1, m.span));
+        pIdx += take;
+        const firstAssigned = m.assignedDates.find(Boolean) || state.start || '';
+        m.nightlySumCents = nightlySumCentsFor(m.loc, firstAssigned);
+        m.nightlySum = m.nightlySumCents != null ? fromCents(m.nightlySumCents) : null;
+      }
+    }
+    return tripNights > 0 && combined.length > tripNights ? combined.slice(0, tripNights) : combined;
   };
 
   // 按城市分桶（判断多城市住宿）
@@ -1174,6 +1222,32 @@ export function compute(state) {
     });
   }
 
+  const lodgingDetails = lodgingMeta.map((m) => {
+    const refD = (m.hasCheckIn ? m.item.checkIn.slice(0, 10) : (m.assignedDates?.find(Boolean) || state.start || ''));
+    const stdInfo = getLodgingStandardForDate(m.loc, levelIndex(primaryLevel), refD);
+    return {
+      id: m.item.id,
+      areaName: m.loc?.areaName || '',
+      entryName: m.loc?.entryName || m.loc?.areaName || '',
+      sourceDoc: m.loc?.sourceDoc || '',
+      sourcePage: m.loc?.sourcePage || '',
+      pdfPage: m.loc?.pdfPage ?? null,
+      nightlyRate: stdInfo ? stdInfo.rate : null,
+      nightlySum: m.nightlySum,
+      seasonLabel: stdInfo ? stdInfo.seasonLabel : '',
+      shortSeason: stdInfo ? stdInfo.shortSeason : '',
+      isPeak: Boolean(stdInfo?.isPeak),
+      hasPeak: Boolean(stdInfo?.hasPeak),
+      nights: m.nights,
+      nightsMissing: m.nightsMissing,
+      assignedDates: m.assignedDates || [],
+      limit: m.limit,
+      claim: m.claim,
+      selfPay: fromCents(Math.max(0, m.amtCents - m.claimCents)),
+      breakdown: m.breakdown,
+    };
+  });
+
   return {
     n,
     travelers,
@@ -1183,6 +1257,7 @@ export function compute(state) {
     days,
     dateInverted,
     loc,
+    primaryLodgingLoc,
     scope,
     scopeName,
     mRate,
@@ -1209,6 +1284,8 @@ export function compute(state) {
     lodgingClaimsCents,
     lodgingLimit,
     lodgingLimitCents,
+    lodgingDetails,
+    hasUnconfirmedNightsOverLimit,
     isMultiCityLodging,
     nightly,
     primaryLodgingStd,

@@ -256,13 +256,14 @@ test('batch1.travelers: 空格括号多人切分、高校职称别名归一与�
   const p1 = parseTravelers('王某(州级) 李某(县级)', 'county');
   assert.deepEqual(p1.map((x) => [x.name, x.level]), [['王某', 'prefecture'], ['李某', 'county']]);
 
-  // 全角括号 + 逗号/分号混排 + 高校常见职务/职称
-  const p2 = parseTravelers('王某（正厅级），张某（副院长）；李某（二级教授）、赵某（处长） 钱某（副教授） 孙某（讲师） 周某（科员）', 'county');
+  // 全角括号 + 逗号/分号混排 + 高校常见职务/职称（按学院财务处确认口径：正县级单位校领导/副院长及全部职称归入县级及以下）
+  const p2 = parseTravelers('王某（正厅级），张某（副州级）；陈某（副院长）、李某（二级教授）、赵某（处长） 钱某（副教授） 孙某（讲师） 周某（科员）', 'county');
   assert.deepEqual(
     p2.map((x) => [x.name, x.level]),
     [
       ['王某', 'prefecture'],
       ['张某', 'prefecture'],
+      ['陈某', 'county'],
       ['李某', 'county'],
       ['赵某', 'county'],
       ['钱某', 'county'],

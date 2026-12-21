@@ -24,7 +24,7 @@ import {
 import { renderDoc, toHtml, DOC_LIST, yuan } from './forms.js';
 import {
   levelLabel,
-  normalizeLevelTier,
+  resolvePolicyTier,
   LEVEL_GUIDE,
   formatDestinationName,
   extractCleanCity,
@@ -311,7 +311,7 @@ function setField(k, v) {
     $('carTypeWrap').classList.toggle('hidden', !v);
   }
   if (k === 'level') {
-    $('levelGuide').textContent = LEVEL_GUIDE[v] || LEVEL_GUIDE[normalizeLevelTier(v)] || '';
+    $('levelGuide').textContent = LEVEL_GUIDE[v] || LEVEL_GUIDE[resolvePolicyTier(v)] || '';
   }
   recompute();
 }
@@ -325,13 +325,13 @@ function syncForm() {
   }
   const lvEl = $(F.level);
   if (lvEl && !lvEl.value) {
-    state.level = normalizeLevelTier(state.level);
+    state.level = resolvePolicyTier(state.level);
     lvEl.value = state.level;
   }
   $('fMealDays').value = state.mealDays ?? '';
   $('fTransitDays').value = state.transitDays ?? '';
   $('carTypeWrap').classList.toggle('hidden', !state.officialCar);
-  $('levelGuide').textContent = LEVEL_GUIDE[state.level] || LEVEL_GUIDE[normalizeLevelTier(state.level)] || '';
+  $('levelGuide').textContent = LEVEL_GUIDE[state.level] || LEVEL_GUIDE[resolvePolicyTier(state.level)] || '';
 }
 
 // ---------------- 智能行程聚类、起止日期、出差人与目的地推断 ----------------
@@ -960,8 +960,12 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
         : (calc.primaryLodgingStd.hasPeak ? ` <span class="std-badge off" style="padding:0 5px;font-size:10px">平季</span>` : ''))
     : '';
   const stdBtn = `<button type="button" class="std-inline-btn" id="btnVerifyStdScope" title="打开46号文标准速查并自动带入当前地点、入住日期与职级">核验46号文依据</button>`;
+  const displayAreaName = calc.primaryLodgingLoc?.areaName || loc.areaName;
+  const multiPerDayNote = calc.n > 1 && calc.globalNightlySum
+    ? `（${calc.n}人合计 <b>${calc.globalNightlySum}</b> 元/天）`
+    : `（${levelLabel(calc.primaryLevel)}）`;
   const lodgingText = calc.nightly
-    ? `${loc.areaName} 限额 <b>${calc.nightly}</b> 元/人/天${stdBadge}（${levelLabel(calc.primaryLevel)}）${calc.lodgingSourcePage ? ` · ${calc.lodgingSourcePage}` : ''}${stdBtn}`
+    ? `${esc(displayAreaName)} 限额 <b>${calc.nightly}</b> 元/人/天${stdBadge}${multiPerDayNote}${calc.lodgingSourcePage ? ` · ${calc.lodgingSourcePage}` : ''}${stdBtn}`
     : `住宿限额：请填写准确的省/市名称${stdBtn}`;
   const displayNights = state.lodging.length ? calc.lodgingNights : calc.nights;
   const nightsMismatchNote = state.lodging.length && calc.nights > 0 && calc.lodgingNights !== calc.nights ? `（行程 ${calc.nights} 晚）` : '';
@@ -1112,11 +1116,14 @@ function renderTab() {
         <button type="button" class="addbtn" id="addLodging">＋ 手动添加住宿发票</button>`;
     } else {
       const dupIds = new Set(calc?.suspectedDupLodgingIds || []);
+      const detailMap = new Map((calc?.lodgingDetails || []).map((d) => [d.id, d]));
       box.innerHTML = state.lodging.map((l) => {
+        const ld = detailMap.get(l.id);
         const warnNights = !(Number(l.nights) > 0);
         const warnDatesMissing = !l.checkIn || !l.checkOut;
         const warnAmt = !(Number(l.amount) > 0);
-        const exceedOneNight = Boolean(warnNights && calc?.nightly && Number(l.amount) > calc.nightly);
+        const cardDailyCap = ld?.nightlySum || calc?.globalNightlySum || calc?.nightly || 0;
+        const exceedOneNight = Boolean(warnNights && cardDailyCap > 0 && Number(l.amount) > cardDailyCap);
         const isDupLodge = dupIds.has(l.id);
         const needsCheck = warnNights || warnAmt || isDupLodge || warnDatesMissing;
         const checkReasons = [
@@ -1124,9 +1131,13 @@ function renderTab() {
           !warnNights && warnDatesMissing && '入离店日期待确认',
           warnAmt && '发票金额',
         ].filter(Boolean).join(' / ');
+        const cardStdLine = ld && ld.nightlyRate != null
+          ? `<div class="small" style="margin-bottom:4px;color:var(--muted)">46号文标准：<b>${esc(ld.areaName)}</b> · <b>${ld.nightlySum != null && calc.n > 1 ? `${ld.nightlySum} 元/天（${calc.n}人）` : `${ld.nightlyRate} 元/人/天`}</b>${ld.isPeak ? ' <span class="std-badge peak" style="padding:0 5px;font-size:10px">旺季上浮</span>' : (ld.hasPeak ? ' <span class="std-badge off" style="padding:0 5px;font-size:10px">平季</span>' : '')}${ld.sourcePage ? ` · ${esc(ld.sourcePage)}` : ''}</div>`
+          : '';
         return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${esc(l.id)}">
           ${checkReasons ? `<span class="badge-check">请核对：${checkReasons}</span>` : ''}
           ${l._datesFromFolio ? `<div class="small" style="color:var(--ok)">✓ 入离店日期已自动从酒店附单「${esc(l._datesFromFolio)}」互补回填</div>` : ''}
+          ${cardStdLine}
           ${isDupLodge ? `<div class="dup-lodge-bar"><span>疑似与同次住宿发票重复（区间及金额相近）</span><button type="button" class="mini-btn danger btn-ignore-dup">一键忽略重复票</button></div>` : ''}
           <div class="card-row lodge-r1">
             <label class="cf"><span>酒店 / 宾馆名称</span><input data-k="hotel" value="${esc(l.hotel)}" placeholder="酒店名称"></label>
@@ -1147,7 +1158,7 @@ function renderTab() {
         </div>`;
       }).join('') +
         `<button type="button" class="addbtn" id="addLodging">＋ 添加住宿发票</button>
-         ${calc.lodgingLimit ? `<div class="small" style="margin-top:6px">住宿总限额：<b>${yuan(calc.lodgingLimit)} 元</b>（按 ${calc.lodgingNights} 晚核算）${calc.lodgingCrossSeason ? '（跨淡/旺季逐晚拆算）' : calc.lodgingHasPeak ? '（含旺季上浮）' : ''}${calc.isMultiCityLodging ? '（多城分段核算）' : ''}${calc.lodgingBreakdownText ? `<br>${esc(calc.lodgingBreakdownText)}` : ''} ${calc.lodgingTotal > calc.lodgingLimit ? `；发票 ${yuan(calc.lodgingTotal)} 元超出 ${yuan(calc.lodgingTotal - calc.lodgingLimit)} 元自理` : '（限额内据实报销）'} <button type="button" class="std-inline-btn" id="btnVerifyStdTab">核验46号文依据</button></div>` : ''}`;
+         ${calc.lodgingLimit ? `<div class="small" style="margin-top:6px">住宿总限额：<b>${yuan(calc.lodgingLimit)} 元</b>（按 ${calc.lodgingNights} 晚核算）${calc.lodgingCrossSeason ? '（跨淡/旺季逐晚拆算）' : calc.lodgingHasPeak ? '（含旺季上浮）' : ''}${calc.isMultiCityLodging ? '（多城分段核算）' : ''}${calc.lodgingBreakdownText ? `<br>${esc(calc.lodgingBreakdownText)}` : ''} ${calc.hasUnconfirmedNightsOverLimit ? '；存在未确认晚数的住宿票，请先补填准确晚数后再核定是否超标' : (calc.lodgingTotal > calc.lodgingLimit ? `；发票 ${yuan(calc.lodgingTotal)} 元超出 ${yuan(calc.lodgingTotal - calc.lodgingLimit)} 元自理` : '（限额内据实报销）')} <button type="button" class="std-inline-btn" id="btnVerifyStdTab">核验46号文依据</button></div>` : ''}`;
       const btnTabStd = $('btnVerifyStdTab');
       if (btnTabStd) {
         btnTabStd.onclick = () => openStdLookup({
@@ -1234,8 +1245,8 @@ function bindCardRows(arr, addSel, blank) {
             if (nInp) nInp.value = diff;
           }
         }
-        // P1-2：切换交通方式、席别或适用职级时即时同步重建卡片，立即显现/隐藏超席别核定额输入框（且已保留光标）
-        recompute(true, k === 'mode' || k === 'seatClass' || k === 'travelerLevel' || k === 'approvedAmount');
+        // 切换交通席别/适用职级或修改住宿日期/晚数/城市时即时同步重建卡片，实时刷新核定额与46号文单晚标准（且已保留光标）
+        recompute(true, k === 'mode' || k === 'seatClass' || k === 'travelerLevel' || k === 'approvedAmount' || k === 'checkIn' || k === 'checkOut' || k === 'nights' || k === 'city');
       });
     });
     const ignoreDupBtn = card.querySelector('.btn-ignore-dup');
@@ -1364,7 +1375,7 @@ function openStdLookup({ query = '', checkIn = '', checkOut = '', level = '' } =
   $('stdSearch').value = query;
   $('stdCheckIn').value = checkIn;
   $('stdCheckOut').value = checkOut;
-  $('stdLevel').value = normalizeLevelTier(level || calc?.primaryLevel || state.level || 'county');
+  $('stdLevel').value = resolvePolicyTier(level || calc?.primaryLevel || state.level || 'county');
   overlay.classList.remove('hidden');
   renderStdResults();
   setTimeout(() => $('stdSearch').focus(), 40);
