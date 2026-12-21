@@ -129,8 +129,8 @@ const isoAdd = (iso, n) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
-// 按报销人选择的“标准城市名 / 票面站点名”格式化地点
-function fmtRoutePoint(name, routeNameMode = 'station') {
+// 按报销人选择的“标准城市名 / 票面站点名”格式化地点（默认：标准城市 'city'）
+function fmtRoutePoint(name, routeNameMode = 'city') {
   const s = String(name || '').trim();
   if (!s) return '';
   if (routeNameMode === 'city') {
@@ -140,7 +140,7 @@ function fmtRoutePoint(name, routeNameMode = 'station') {
 }
 
 // 将相邻首尾相连的中转航段压缩成链文字（如 凯里→贵阳→北京）
-function chainPoints(legs, routeNameMode = 'station') {
+function chainPoints(legs, routeNameMode = 'city') {
   const pts = [];
   for (const l of legs) {
     const f = fmtRoutePoint(l.from, routeNameMode);
@@ -152,7 +152,7 @@ function chainPoints(legs, routeNameMode = 'station') {
 }
 
 // 规范化单据往返路由：按 HH:mm / 拓扑排序，支持“首尾直达”与“完整中转链”两种写法，杜绝短途接驳丢失主航段或返程反转
-function pickRoundTrip(legs, dest, routeDisplayMode = 'direct', routeNameMode = 'station') {
+function pickRoundTrip(legs, dest, routeDisplayMode = 'direct', routeNameMode = 'city') {
   const sorted = sortAndChainLegs((legs || []).filter((l) => l && (l.from || l.to)));
   const cleanDest = fmtRoutePoint(String(dest || '').replace(/^贵州省/, '') || '目的地', routeNameMode) || '目的地';
   const homeLabel = fmtRoutePoint('凯里', routeNameMode) || '凯里';
@@ -251,29 +251,29 @@ export function approvalForm(state) {
   const tick = (on) => (on ? '<span class="box">√</span>' : '');
   const colW = [2242, 1284, 2410, 2730, 2994].map((w) => `${(w / DXA).toFixed(2)}cm`).join('" /><col style="width:');
   const dest = state.destination || '';
-  const rt = pickRoundTrip(state.legs, dest, state.routeDisplayMode || 'direct', state.routeNameMode || 'station');
+  const rt = pickRoundTrip(state.legs, dest, state.routeDisplayMode || 'direct', state.routeNameMode || 'city');
   const rowH = (dxa) => `height:${(dxa / DXA).toFixed(2)}cm`;
   const cell = (txt, cls = 'fill') => `<td class="${cls}">${txt}</td>`;
-  const mainLvText = levelLabel(c.primaryLevel);
+  const titleFont = `'SimHei','Heiti SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif`;
 
   const body = `
+  <div class="doc-title-outside" style="width:19.6cm;margin:0 auto 2.5mm;text-align:center;font-family:${titleFont};font-size:19pt;font-weight:700;letter-spacing:1.5px;line-height:1.35">黔东南州州级党政机关国内公务差旅审批单</div>
   <table style="width:19.6cm">
     <colgroup><col style="width:${colW}" /></colgroup>
-    <tr style="${rowH(687)}"><td colspan="5" style="font-size:19pt;font-weight:700;text-align:center;font-family:'Songti SC','SimSun',serif;letter-spacing:1px">黔东南州州级党政机关国内公务差旅审批单</td></tr>
     <tr style="${rowH(421)}"><td class="lbl">填单人</td><td colspan="2" class="fill">${esc(state.filler || names[0] || '')}</td><td class="lbl">填单时间</td>${cell(f.y ? `${f.y} 年 ${f.m} 月 ${f.d} 日` : '')}</tr>
     <tr style="${rowH(421)}"><td class="lbl">出差事由</td><td colspan="4" class="fill">${esc(state.purpose || '') + (state.basisDoc ? `<span class="small">（依据：${esc(state.basisDoc)}）</span>` : '')}</td></tr>
-    <tr style="${rowH(421)}"><td class="lbl">出差人员</td><td colspan="4" class="fill">${esc(names.join('、')) + `<span class="small">（${esc(mainLvText)}${state.department ? '·' + esc(state.department) : ''}）</span>`}</td></tr>
+    <tr style="${rowH(421)}"><td class="lbl">出差人员</td><td colspan="4" class="fill">${esc(names.join('、'))}</td></tr>
     <tr style="${rowH(421)}"><td class="lbl">目的地</td><td colspan="2" class="fill">${esc(dest)}</td><td class="lbl">预计天数</td>${cell(c.days ? `${c.days} 天` : '')}</tr>
     <tr style="${rowH(421)}"><td class="lbl">往返行程</td>${cell(s.y ? `${s.m}月${s.d}日出发` : '', 'fill small')}${cell(esc(rt.outText))}${cell(e.y ? `${e.m}月${e.d}日返回` : '', 'fill small')}${cell(esc(rt.backText))}</tr>
     <tr style="${rowH(421)}"><td class="lbl" rowspan="6">交通工具</td><td class="lbl">火车</td>${cell(tick(modes.has('train')))}${cell(esc(trainClass), 'fill small')}${cell('')}</tr>
     <tr style="${rowH(421)}"><td class="lbl">轮船</td>${cell(tick(modes.has('ship')))}${cell(esc(shipClass), 'fill small')}${cell('')}</tr>
     <tr style="${rowH(421)}"><td class="lbl">飞机</td>${cell(tick(modes.has('plane')))}${cell(esc(planeClass), 'fill small')}${cell('')}</tr>
-    <tr style="${rowH(421)}"><td class="lbl">汽车</td><td class="lbl" style="font-size:11.5pt">1.本单位车辆</td><td class="lbl" style="font-size:11.5pt">2.其他单位车辆</td><td class="lbl" style="font-size:11.5pt">3.长途客车</td></tr>
+    <tr style="${rowH(421)}"><td class="lbl" rowspan="2">汽车</td><td class="lbl" style="font-size:11.5pt">1.本单位车辆</td><td class="lbl" style="font-size:11.5pt">2.其他单位车辆</td><td class="lbl" style="font-size:11.5pt">3.长途客车</td></tr>
     <tr style="${rowH(421)}">${cell(tick(carType === 'own'))}${cell(tick(carType === 'other'))}${cell(tick(carType === 'bus'))}</tr>
     <tr style="${rowH(421)}"><td class="lbl">其他</td>${cell(tick(modes.has('other') || carType === 'charter'))}${cell(esc(carType === 'charter' ? '公务租车' : otherLabel), 'fill small')}${cell('')}</tr>
     <tr style="${rowH(831)}"><td class="lbl">领导审批意见</td><td colspan="4" class="fill" style="vertical-align:bottom;text-align:right;padding:0 4mm 2mm 0">签字：　　　　　　年　　月　　日</td></tr>
-    <tr style="${rowH(384)}"><td colspan="5" style="font-size:11pt;padding:1mm 2mm">注：报销时请提交此单，按照乘坐对应的交通工具在后面打“√”，其中“汽车”，按照对应栏目打“√”。</td></tr>
-  </table>`;
+  </table>
+  <div class="doc-foot-outside" style="width:19.6cm;margin:2mm auto 0;font-size:11pt;line-height:1.5;padding:0 1mm">注：报销时请提交此单，按照乘坐对应的交通工具在后面打“√”，其中“汽车”，按照对应栏目打“√”。</div>`;
   return wrap('portrait', '2.0cm 0.7cm', body);
 }
 
@@ -286,7 +286,7 @@ export function detailForm(state) {
   const s = dparts(state.start), e = dparts(state.end), f = dparts(state.fillDate);
   const byDate = legsByDate(state);
   const routeDisplayMode = state.routeDisplayMode || 'direct';
-  const routeNameMode = state.routeNameMode || 'station';
+  const routeNameMode = state.routeNameMode || 'city';
 
   // 微调后的 18 列宽（总计 19.4cm，对称留白且不压线、不重叠）
   const COL_MM = [9.2, 5.8, 5.8, 11.2, 11.2, 13.4, 12.8, 9.2, 9.2, 12.6, 8.2, 9.2, 8.2, 12.8, 13.8, 14.2, 14.2, 13.0];
@@ -385,14 +385,14 @@ export function detailForm(state) {
         allRows.push(`<tr class="dr" style="${rowH(380)}">
           <td class="fill nw sm">${dt.y}</td><td class="fill nw sm">${dt.m}</td><td class="fill nw sm">${dt.d}</td>
           <td class="fill sm">${esc(fmtRoutePoint(l.from || '', routeNameMode))}</td><td class="fill sm">${esc(fmtRoutePoint(l.to || '', routeNameMode))}</td>
-          <td class="fill sm">${esc(legKindLabel(l))}</td><td class="fill right nw sm">${fc ? yuan2(fromCents(fc)) : ''}</td>
-          <td colspan="2"></td><td></td><td></td><td></td>
+          <td class="fill sm">${esc(legKindLabel(l))}</td><td class="fill center nw sm">${fc ? yuan2(fromCents(fc)) : ''}</td>
+          <td colspan="2" class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td>
           <td class="fill nw sm">${isFirst && mealAmtCents ? c.n : ''}</td>
           <td class="fill sm">${isFirst ? (mealAmtCents ? '伙食补助' : (state.meetingFullBoard ? '会议安排' : '')) : ''}</td>
-          <td class="fill right nw sm">${isFirst && mealAmtCents ? yuan2(fromCents(mealAmtCents)) : ''}</td>
-          <td class="fill right nw sm">${isFirst && lodgingAmtCents ? yuan2(fromCents(lodgingAmtCents)) : ''}</td>
+          <td class="fill center nw sm">${isFirst && mealAmtCents ? yuan2(fromCents(mealAmtCents)) : ''}</td>
+          <td class="fill center nw sm">${isFirst && lodgingAmtCents ? yuan2(fromCents(lodgingAmtCents)) : ''}</td>
           <td class="fill sm misc-lbl">${isFirst ? miscLabels.join('<br>') : ''}</td>
-          <td class="fill right nw sm">${isFirst ? miscAmts.join('<br>') : ''}</td>
+          <td class="fill center nw sm">${isFirst ? miscAmts.join('<br>') : ''}</td>
         </tr>`);
       });
     } else {
@@ -404,14 +404,14 @@ export function detailForm(state) {
       allRows.push(`<tr class="dr" style="${rowH(380)}">
         <td class="fill nw sm">${dt.y}</td><td class="fill nw sm">${dt.m}</td><td class="fill nw sm">${dt.d}</td>
         <td class="fill sm">${esc(from)}</td><td class="fill sm">${esc(to)}</td>
-        <td class="fill sm">${esc(kinds)}</td><td class="fill right nw sm">${fareCents ? yuan2(fromCents(fareCents)) : ''}</td>
-        <td colspan="2"></td><td></td><td></td><td></td>
+        <td class="fill sm">${esc(kinds)}</td><td class="fill center nw sm">${fareCents ? yuan2(fromCents(fareCents)) : ''}</td>
+        <td colspan="2" class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td>
         <td class="fill nw sm">${mealAmtCents ? c.n : ''}</td>
         <td class="fill sm">${mealAmtCents ? '伙食补助' : (state.meetingFullBoard ? '会议安排' : '')}</td>
-        <td class="fill right nw sm">${mealAmtCents ? yuan2(fromCents(mealAmtCents)) : ''}</td>
-        <td class="fill right nw sm">${lodgingAmtCents ? yuan2(fromCents(lodgingAmtCents)) : ''}</td>
+        <td class="fill center nw sm">${mealAmtCents ? yuan2(fromCents(mealAmtCents)) : ''}</td>
+        <td class="fill center nw sm">${lodgingAmtCents ? yuan2(fromCents(lodgingAmtCents)) : ''}</td>
         <td class="fill sm misc-lbl">${miscLabels.join('<br>')}</td>
-        <td class="fill right nw sm">${miscAmts.join('<br>')}</td>
+        <td class="fill center nw sm">${miscAmts.join('<br>')}</td>
       </tr>`);
     }
   }
@@ -422,8 +422,8 @@ export function detailForm(state) {
     allRows.push(`<tr class="dr" style="${rowH(380)}">
       <td class="fill nw sm">${dt.y}</td><td class="fill nw sm">${dt.m}</td><td class="fill nw sm">${dt.d}</td>
       <td class="fill sm">${esc(fmtRoutePoint(l.from || '', routeNameMode))}</td><td class="fill sm">${esc(fmtRoutePoint(l.to || '', routeNameMode))}</td>
-      <td class="fill sm">${esc(legKindLabel(l))}</td><td class="fill right nw sm">${fc ? yuan2(fromCents(fc)) : ''}</td>
-      <td colspan="2"></td><td></td><td></td><td></td>
+      <td class="fill sm">${esc(legKindLabel(l))}</td><td class="fill center nw sm">${fc ? yuan2(fromCents(fc)) : ''}</td>
+      <td colspan="2" class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td>
       <td></td><td></td><td></td><td></td><td></td><td></td>
     </tr>`);
   }
@@ -438,7 +438,7 @@ export function detailForm(state) {
       <td></td><td></td>
       <td colspan="2"></td><td></td><td></td><td></td>
       <td></td><td></td><td></td>
-      <td class="fill right nw sm">${yuan2(fromCents(lAmtCents))}</td>
+      <td class="fill center nw sm">${yuan2(fromCents(lAmtCents))}</td>
       <td></td><td></td>
     </tr>`);
   }
@@ -451,7 +451,7 @@ export function detailForm(state) {
       <td class="fill nw sm">${dt.y}</td><td class="fill nw sm">${dt.m}</td><td class="fill nw sm">${dt.d}</td>
       ${'<td></td>'.repeat(13)}
       <td class="fill sm misc-lbl">${esc(m.item || '杂费')}</td>
-      <td class="fill right nw sm">${yuan2(fromCents(mAmtCents))}</td>
+      <td class="fill center nw sm">${yuan2(fromCents(mAmtCents))}</td>
     </tr>`);
   }
 
@@ -472,24 +472,27 @@ export function detailForm(state) {
   const miscAll = fromCents(miscAllCents);
   const spacer = '<span style="display:inline-block;width:3.5mm"></span>';
 
+  const detailTitleFont = `'SimHei','Heiti SC','PingFang SC','Microsoft YaHei','Noto Sans CJK SC',sans-serif`;
+
   const bodies = chunks.map((pageRows, idx) => {
     const isLast = idx === totalPages - 1;
     const footerRows = isLast ? `
-    <tr style="${rowH(380)}"><td colspan="5" class="lbl10">小计</td><td></td><td class="fill right nw sm">${c.transportCents ? yuan2(c.transport) : ''}</td><td colspan="2"></td><td></td><td></td><td></td><td></td><td></td><td class="fill right nw sm">${c.mealCents ? yuan2(c.meal) : ''}</td><td class="fill right nw sm">${c.lodgingClaimCents ? yuan2(c.lodgingClaim) : ''}</td><td></td><td class="fill right nw sm">${miscAllCents ? yuan2(miscAll) : ''}</td></tr>
-    <tr style="${rowH(431)}"><td colspan="15" class="fill" style="text-align:left;padding:0.5mm 2.5mm;font-size:8.8pt;line-height:1.25">以上单据${spacer}共 <span class="fill">${c.invoiceCount}</span> 张${spacer}总计金额 <span class="fill">¥ ${yuan2(c.total)}</span>　（大写：${rmbUpper(c.total)}）</td><td rowspan="2" class="lbl10" style="line-height:1.3">经领人<br>盖章</td><td colspan="2" rowspan="2"></td></tr>
-    <tr style="${rowH(467)}"><td colspan="15" style="text-align:left;padding:0.5mm 2.5mm;font-size:8.8pt">1.预支旅费币${spacer}2.外借旅费币${spacer}3.缴回现款币${spacer}4.补领现款币</td></tr>
-    <tr style="${rowH(320)}"><td colspan="4" class="lbl10">主管</td><td colspan="6" class="lbl10">审核</td><td></td><td class="lbl10">出纳</td><td></td><td></td><td class="lbl10">报销人</td><td colspan="3"></td></tr>` : `
+    <tr style="${rowH(380)}"><td colspan="5" class="lbl10">小计</td><td></td><td class="fill center nw sm">${c.transportCents ? yuan2(c.transport) : ''}</td><td colspan="2" class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td><td class="fill sm"></td><td class="fill center nw sm">${c.mealCents ? yuan2(c.meal) : ''}</td><td class="fill center nw sm">${c.lodgingClaimCents ? yuan2(c.lodgingClaim) : ''}</td><td></td><td class="fill center nw sm">${miscAllCents ? yuan2(miscAll) : ''}</td></tr>
+    <tr style="${rowH(431)}"><td colspan="15" class="fill" style="text-align:left;padding:0.5mm 2.5mm;font-size:8.8pt;line-height:1.25">以上单据${spacer}共 <span class="fill">${c.invoiceCount}</span>张${spacer}总计金额 <span class="fill">¥ ${yuan2(c.total)}</span>　（大写：${rmbUpper(c.total)}）</td><td class="lbl10" style="text-align:left;padding:0.5mm 0.6mm;font-size:7.6pt;line-height:1.15">经领人盖章</td><td colspan="2"></td></tr>
+    <tr style="${rowH(467)}"><td colspan="15" style="text-align:left;padding:0.5mm 2.5mm;font-size:8.8pt"><div style="display:grid;grid-template-columns:repeat(4,1fr);gap:2mm;width:100%"><span>1.预支旅费币</span><span>2.外借旅费币</span><span>3.缴回现款币</span><span>4.补领现款币</span></div></td><td></td><td colspan="2"></td></tr>` : `
     <tr style="${rowH(340)}"><td colspan="18" class="small center">—— 本页小计转下页（第 ${idx + 1} / ${totalPages} 页）——</td></tr>`;
+    const signOutside = isLast
+      ? `<div class="doc-foot-outside" style="width:19.4cm;margin:2.5mm auto 0;display:grid;grid-template-columns:repeat(4,1fr);align-items:center;font-size:10pt;padding:0 2mm"><span>主管：</span><span>审核：</span><span>出纳：</span><span>报销人：</span></div>`
+      : '';
 
     return `
+    <div class="doc-title-outside" style="width:19.4cm;margin:0 auto 2mm;display:flex;align-items:baseline;justify-content:space-between;gap:2mm;white-space:nowrap">
+      <span style="flex:1"></span>
+      <span style="font-family:${detailTitleFont};font-size:17pt;font-weight:700;letter-spacing:2px;text-align:center">旅差费报销明细表${totalPages > 1 ? `（${idx + 1}/${totalPages}）` : ''}</span>
+      <span style="flex:1;text-align:right;font-size:9.8pt">填报日期：<span class="fill">${f.y}</span> 年 <span class="fill">${f.m}</span> 月 <span class="fill">${f.d}</span> 日</span>
+    </div>
     <table style="width:19.4cm">
       <colgroup><col style="width:${colW}" /></colgroup>
-      <tr style="${rowH(596)}"><td colspan="18" style="padding:0 2mm;white-space:nowrap">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:2mm">
-          <span style="flex:1"></span>
-          <span style="font-size:15.5pt;font-weight:700;letter-spacing:1.5px;text-align:center">旅差费报销明细表${totalPages > 1 ? `（${idx + 1}/${totalPages}）` : ''}</span>
-          <span style="flex:1;text-align:right;font-size:9.8pt">填报日期：<span class="fill">${f.y}</span> 年 <span class="fill">${f.m}</span> 月 <span class="fill">${f.d}</span> 日</span>
-        </div></td></tr>
       <tr style="${rowH(560)}">
         <td colspan="2" class="lbl10">姓名</td><td colspan="2" class="fill">${esc(names[0] || '')}</td>
         <td class="lbl10">职别</td><td class="fill lv-cell" style="font-size:${lvFont};line-height:1.08">${esc(mainLvText)}</td>
@@ -497,11 +500,11 @@ export function detailForm(state) {
         <td colspan="2" class="lbl10">出差日期</td>
         <td colspan="6" class="fill" style="font-size:8.3pt;line-height:1.2">自${s.y}年${s.m}月${s.d}日至${e.y}年${e.m}月${e.d}日计${c.days}天</td></tr>
       <tr style="${rowH(520)}"><td colspan="2" class="lbl10">事由</td><td colspan="10" class="fill" style="font-size:9.2pt">${esc(state.purpose || '')}</td><td colspan="2" class="lbl10">随行人员</td><td colspan="4" class="fill">${esc(names.slice(1).join('、'))}</td></tr>
-      <tr style="${rowH(440)}"><td colspan="3" class="lbl10">日  期</td><td colspan="2" class="lbl10">起讫地点</td><td colspan="2" class="lbl10">车 船 费</td><td colspan="5" class="lbl10">在 途 伙 食 津 贴</td><td colspan="3" class="lbl10">住  勤  费</td><td rowspan="2" class="lbl10">宿费</td><td colspan="2" class="lbl10">杂    费</td></tr>
-      <tr style="${rowH(440)}"><td class="lbl10">年</td><td class="lbl10">月</td><td class="lbl10">日</td><td class="lbl10">起</td><td class="lbl10">讫</td><td class="lbl10">类别</td><td class="lbl10">金额</td><td colspan="2" class="lbl10">在车船<br>日期</td><td class="lbl10">步行<br>里程</td><td class="lbl10">日数</td><td class="lbl10">金额</td><td class="lbl10">日数</td><td class="lbl10">摘要</td><td class="lbl10">金额</td><td class="lbl10">项目</td><td class="lbl10">金额</td></tr>
+      <tr style="${rowH(440)}"><td colspan="3" class="lbl10">日  期</td><td colspan="2" class="lbl10">起讫地点</td><td colspan="2" class="lbl10">车 船 费</td><td colspan="5" class="lbl10">在 途 伙 食 津 贴</td><td colspan="3" class="lbl10">住  勤  费</td><td class="lbl10">宿费</td><td colspan="2" class="lbl10">杂    费</td></tr>
+      <tr style="${rowH(440)}"><td class="lbl10">年</td><td class="lbl10">月</td><td class="lbl10">日</td><td class="lbl10">起</td><td class="lbl10">讫</td><td class="lbl10">类别</td><td class="lbl10">金额</td><td colspan="2" class="lbl10">在车船<br>日期</td><td class="lbl10">步行<br>里程</td><td class="lbl10">日数</td><td class="lbl10">金额</td><td class="lbl10">日数</td><td class="lbl10">摘要</td><td class="lbl10">金额</td><td class="lbl10"></td><td class="lbl10">项目</td><td class="lbl10">金额</td></tr>
       ${pageRows.join('')}
       ${footerRows}
-    </table>${totalPages > 1 ? `<div class="page-foot">第 ${idx + 1} 页 / 共 ${totalPages} 页</div>` : ''}`;
+    </table>${signOutside}${totalPages > 1 ? `<div class="page-foot">第 ${idx + 1} 页 / 共 ${totalPages} 页</div>` : ''}`;
   });
 
   return wrap(
@@ -535,9 +538,9 @@ export function pasteForm(state) {
   const c = compute(state);
   const names = travelersList(state);
   const f = dparts(state.fillDate);
-  const amountMode = state.pasteAmountMode === 'raw' ? 'raw' : 'claimed';
+  const amountMode = state.pasteAmountMode === 'claimed' ? 'claimed' : 'raw';
   const isRaw = amountMode === 'raw';
-  const routeNameMode = state.routeNameMode || 'station';
+  const routeNameMode = state.routeNameMode || 'city';
   const hasOverrideCount = state.invoiceCountOverride != null && state.invoiceCountOverride !== '';
 
   const activeLegs = state.officialCar
@@ -632,22 +635,16 @@ export function pasteForm(state) {
     const pageAmtCents = pageEntries.reduce((a, e) => a + e.amountCents, 0);
     const pageTag = totalPages > 1 ? `（第 ${idx + 1}/${totalPages} 页）` : '';
 
-    // 额外防呆：每页如实显示本页挂载票据数，末页严格联动 invoiceCountOverride 与明细表恒等
+    // 原始单据张数栏仅显示纯“数量+张”（如 4张），彻底去掉括号及括号内构成说明
     let countText = '';
-    if (!entries.length) {
-      countText = c.invoiceCount ? `${c.invoiceCount} 张` : '';
-    } else if (totalPages === 1) {
-      countText = hasOverrideCount
-        ? `${c.invoiceCount} 张（挂载${pageCount}笔，含手动调整）`
-        : (c.invoiceCount !== pageCount ? `${c.invoiceCount} 张（含明细${pageCount}笔）` : `${c.invoiceCount} 张`);
-    } else if (isLast) {
-      countText = `${pageCount} 张（全单申报共 ${c.invoiceCount} 张${hasOverrideCount ? '，含手动调整' : ''}）`;
+    if (!entries.length || totalPages === 1) {
+      countText = c.invoiceCount ? `${c.invoiceCount}张` : '';
     } else {
-      countText = `${pageCount} 张`;
+      countText = `${pageCount}张`;
     }
 
     const totalFooter = totalPages > 1 && isLast
-      ? `<div class="mode-tag">全单累计总金额：${yuan2(fromCents(grandTotalCents))} 元 · 共 ${totalPages} 页 · ${modeLabel}</div>`
+      ? `<div class="mode-tag">全单申报共 ${c.invoiceCount}张 · 全单累计总金额：${yuan2(fromCents(grandTotalCents))} 元 · 共 ${totalPages} 页 · ${modeLabel}</div>`
       : `<div class="mode-tag">${modeLabel}${totalPages > 1 ? ` · 第 ${idx + 1}/${totalPages} 页` : ''}</div>`;
 
     return `
@@ -691,13 +688,14 @@ export function listForm(state) {
   for (const g of groups) {
     const its = c.items.filter((i) => i.group === g);
     if (!its.length) continue;
-    its.forEach((it, i) => rows.push(`<tr>${i === 0 ? `<td class="center" rowspan="${its.length}">${g}</td>` : ''}<td>${esc(it.name)}</td><td class="right">${yuan2(it.amount)}</td><td class="small">${esc(shortRule(it.basis))}</td><td class="small">${esc(it.source)}</td></tr>`));
+    // P1-4：避免大 rowspan 导致 Chromium 打印时把整张表推到第 2 页造成第 1 页大面积空白
+    its.forEach((it, i) => rows.push(`<tr><td class="center ${i > 0 ? 'grp-cont' : ''}">${i === 0 ? g : ''}</td><td>${esc(it.name)}</td><td class="right">${yuan2(it.amount)}</td><td class="small">${esc(shortRule(it.basis))}</td><td class="small">${esc(it.source)}</td></tr>`));
   }
   const warnHtml = c.warnings.map((w) => `<li class="c-${w.level}">【${{ error: '错误', warn: '注意', info: '说明', ok: '核对' }[w.level]}】${esc(w.msg)}${w.cite ? `<div class="small">依据：${esc(w.cite)}</div>` : ''}</li>`).join('');
   const body = `
   <h1>差旅费报销清单</h1>
   <div class="sub">出差人：${esc(names.join('、'))}　　目的地：${esc(state.destination || '')}　　${state.start ? fmtDate(state.start) : ''} 至 ${state.end ? fmtDate(state.end) : ''}（${c.days} 天）　　填报日期：${state.fillDate ? fmtDate(state.fillDate) : ''}</div>
-  <table style="width:100%;table-layout:fixed">
+  <table class="list-tbl" style="width:100%;table-layout:fixed">
     <colgroup><col style="width:24mm"><col style="width:52mm"><col style="width:19mm"><col><col style="width:30mm"></colgroup>
     <thead><tr><th>费用项目</th><th>填写内容</th><th>金额（元）</th><th>填写依据</th><th>票据来源</th></tr></thead>
     <tbody>${rows.join('')}
@@ -722,7 +720,7 @@ export function listForm(state) {
     'portrait',
     '12mm 14mm',
     body,
-    '.doc thead{display:table-header-group}.doc tr{break-inside:avoid;page-break-inside:avoid}.doc .sig-block{break-inside:avoid;page-break-inside:avoid;margin-top:4mm}.doc th{border:1px solid #000;font-weight:600;text-align:center;background:#f3f3f3;padding:1.5mm}.doc td{padding:1.5mm 2mm}'
+    '.doc .list-tbl,.doc .list-tbl tbody{break-inside:auto;page-break-inside:auto}.doc thead{display:table-header-group}.doc tr{break-inside:avoid;page-break-inside:avoid}.doc .grp-cont{border-top-color:transparent}.doc .sig-block{break-inside:avoid;page-break-inside:avoid;margin-top:4mm}.doc th{border:1px solid #000;font-weight:600;text-align:center;background:#f3f3f3;padding:1.5mm}.doc td{padding:1.5mm 2mm}'
   );
 }
 

@@ -120,7 +120,7 @@ test('batch3.e2e.reconcile: 五套单据表内纵向加总 === 小计 === 总计
     c.transportCents + c.lodgingClaimCents + c.miscTotalCents,
     '实报口径下粘贴单金额必须等于 核定交通 + 核定住宿 + 其他费用'
   );
-  assert.ok(pasteClaimed.bodies[0].includes('6 张'));
+  assert.ok(pasteClaimed.bodies[0].includes('<td class="k">原始单据张数</td><td class="v">6张</td>'));
   assert.ok(pasteClaimed.bodies[0].includes('实报凭证核定额'));
 
   // 4) 粘贴单切换为“原票票面额”口径：全表统一按票面金额汇总
@@ -160,11 +160,16 @@ test('batch3.rank.route.modes: 职级规范全称防截断、中转写法双模�
     files: [],
   };
 
-  // 默认 direct + station
+  // 默认 direct + city（标准城市名）且出差人栏仅显示纯姓名
   const apprDirect = approvalForm(transferState).bodies[0];
-  assert.ok(apprDirect.includes('凯里南→北京大兴'), '默认首尾直达不应丢失主航段');
-  assert.ok(apprDirect.includes('北京大兴→凯里南'));
-  assert.ok(apprDirect.includes('县级及以下'));
+  assert.ok(apprDirect.includes('凯里→北京'), '默认首尾直达+标准城市不应丢失主航段');
+  assert.ok(apprDirect.includes('北京→凯里'));
+  assert.ok(apprDirect.includes('<td class="lbl">出差人员</td><td colspan="4" class="fill">张明</td>'), '审批单出差人员必须仅显示纯姓名，严禁拼接职级或部门');
+
+  // 显式切换为 station 模式时保留票面站名/机场名
+  const apprStation = approvalForm({ ...transferState, routeNameMode: 'station' }).bodies[0];
+  assert.ok(apprStation.includes('凯里南→北京大兴'));
+  assert.ok(apprStation.includes('北京大兴→凯里南'));
 
   // 明细表严禁截断为“县级”
   const detDirect = detailForm(transferState).bodies[0];
@@ -191,8 +196,8 @@ test('batch3.rank.route.modes: 职级规范全称防截断、中转写法双模�
     destination: '贵州省贵阳市',
     legs: [{ id: 'r1', mode: 'car', date: '2026-10-12', from: '贵阳北', to: '凯里南', amount: 80 }],
   }).bodies[0];
-  assert.ok(onlyRet.includes('凯里南→贵阳北'), '仅有返程票时去程应镜像推断为凯里南→贵阳北');
-  assert.ok(onlyRet.includes('贵阳北→凯里南'));
+  assert.ok(onlyRet.includes('凯里→贵阳'), '仅有返程票时去程应镜像推断为凯里→贵阳（标准城市）');
+  assert.ok(onlyRet.includes('贵阳→凯里'));
   assert.ok(onlyRet.includes('<span class="box">√</span>'), '非公务派车 car 模式审批单必须打勾长途客车');
 });
 
@@ -225,8 +230,9 @@ test('batch3.paste.pagination: 超 10 条自动顺延分页 + invoiceCountOverri
   };
   const paste = pasteForm(state);
   assert.equal(paste.bodies.length, 2, '12 条票据按每页 10 条应顺延分页为 2 页');
-  assert.ok(paste.bodies[0].includes('10 张'), '第 1 页如实显示本页挂载 10 张');
-  assert.ok(paste.bodies[1].includes('2 张（全单申报共 15 张，含手动调整）'), '末页须同时显示本页数与含手动调整的全单总张数');
+  assert.ok(paste.bodies[0].includes('<td class="k">原始单据张数</td><td class="v">10张</td>'), '第 1 页原始单据张数栏仅显示纯“10张”');
+  assert.ok(paste.bodies[1].includes('<td class="k">原始单据张数</td><td class="v">2张</td>'), '末页原始单据张数栏仅显示纯“2张”，无括号说明');
+  assert.ok(paste.bodies[1].includes('全单申报共 15张'), '末页用途说明底部应保留全单申报总张数汇总');
   assert.equal(extractPasteAmountsCents(paste.bodies), 12 * 6000);
   assert.ok(paste.bodies[1].includes('全单累计总金额：720.00 元'));
 });

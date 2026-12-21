@@ -266,15 +266,42 @@ function escapeAttr(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function openDocWindow(html, { landscape = false, title = '文档预览' } = {}) {
+function openDocWindow(html, { landscape = false, title = '文档预览', exportName = '' } = {}) {
   const safeTitle = String(title || '文档预览');
-  const exportName = sanitizeFilename(safeTitle) + '.pdf';
+  const rawExport = String(exportName || '').trim() || `${safeTitle}.pdf`;
+  const finalExportName = sanitizeFilename(rawExport.endsWith('.pdf') ? rawExport : `${rawExport}.pdf`);
   const orientation = landscape ? 'landscape' : 'portrait';
-  const toolbar = `<div id="tb" style="position:fixed;right:18px;top:14px;z-index:99;display:flex;gap:8px;padding:6px 10px;border-radius:10px;background:rgba(255,255,255,.94);box-shadow:0 4px 16px rgba(15,23,42,.14);border:1px solid #d7dfe8;font:13px -apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
-    <button id="teaBtnPrint" type="button" data-orientation="${orientation}" style="padding:6px 14px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;color:#1e293b;cursor:pointer;font-weight:500">打印</button>
-    <button id="teaBtnExport" type="button" data-orientation="${orientation}" data-filename="${escapeAttr(exportName)}" style="padding:6px 14px;border-radius:6px;border:1px solid #1f5f99;background:#1f5f99;color:#fff;cursor:pointer;font-weight:500">导出 PDF</button>
-    <style>@media print{#tb{display:none!important}} body{background:#e9edf2;margin:0;padding:24px 0}</style></div>`;
-  const tmpFile = makeTempHtml('tea-view', html.replace('</body>', toolbar + '</body>'));
+  const pageW = landscape ? 1123 : 794;
+  const pageH = landscape ? 794 : 1123;
+  const padCss = landscape ? 'padding:0' : 'padding:28px 24px';
+  const toolbar = `<div id="tb" style="position:fixed;right:18px;top:14px;z-index:99;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:10px;background:rgba(255,255,255,.96);box-shadow:0 4px 16px rgba(15,23,42,.14);border:1px solid #d7dfe8;font:13px -apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+    <button id="teaBtnZoomOut" type="button" title="缩小预览" style="padding:5px 9px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;color:#1e293b;cursor:pointer;font-weight:600">－</button>
+    <span id="teaZoomVal" style="min-width:44px;text-align:center;color:#334155;font-size:12px;font-variant-numeric:tabular-nums">全貌</span>
+    <button id="teaBtnZoomIn" type="button" title="放大预览" style="padding:5px 9px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;color:#1e293b;cursor:pointer;font-weight:600">＋</button>
+    <button id="teaBtnZoomFit" type="button" title="缩放至完整显示整页单据" style="padding:5px 10px;border-radius:6px;border:1px solid #c9d2dc;background:#f8fafc;color:#1e293b;cursor:pointer;font-size:12px">全貌</button>
+    <span style="width:1px;height:18px;background:#e2e8f0;margin:0 2px"></span>
+    <button id="teaBtnPrint" type="button" data-orientation="${orientation}" style="padding:5px 13px;border-radius:6px;border:1px solid #c9d2dc;background:#fff;color:#1e293b;cursor:pointer;font-weight:500">打印</button>
+    <button id="teaBtnExport" type="button" data-orientation="${orientation}" data-filename="${escapeAttr(finalExportName)}" style="padding:5px 13px;border-radius:6px;border:1px solid #1f5f99;background:#1f5f99;color:#fff;cursor:pointer;font-weight:500">导出 PDF</button>
+    <style>
+      body{background:#e9edf2;margin:0;padding:58px 0 24px;overflow:auto}
+      #teaDocWrap{position:relative;margin:0 auto;overflow:visible}
+      #teaDocStage{width:${pageW}px;transform-origin:top left;display:flex;flex-direction:column;gap:20px}
+      #teaDocStage .doc{width:${pageW}px;min-height:${pageH}px;background:#fff;box-shadow:0 2px 12px rgba(15,23,42,.16);${padCss};box-sizing:border-box}
+      #teaToast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:120;background:#1e293b;color:#fff;padding:9px 16px;border-radius:8px;font:12.5px -apple-system,'PingFang SC','Microsoft YaHei',sans-serif;box-shadow:0 8px 24px rgba(15,23,42,.28);display:none;align-items:center;gap:10px}
+      #teaToast button{background:rgba(255,255,255,.18);color:#fff;border:none;border-radius:5px;padding:3px 9px;font-size:12px;cursor:pointer}
+      #teaToast button:hover{background:rgba(255,255,255,.28)}
+      @media print{
+        #tb,#teaToast{display:none!important}
+        body{background:#fff!important;padding:0!important;margin:0!important;overflow:visible!important}
+        #teaDocWrap{width:auto!important;height:auto!important;margin:0!important}
+        #teaDocStage{transform:none!important;width:auto!important;gap:0!important;display:block!important}
+        #teaDocStage .doc{width:auto!important;min-height:0!important;box-shadow:none!important;padding:0!important}
+      }
+    </style></div><div id="teaToast"></div>`;
+  const wrappedHtml = html
+    .replace('<body>', `<body data-page-w="${pageW}" data-page-h="${pageH}"><div id="teaDocWrap"><div id="teaDocStage">`)
+    .replace('</body>', `</div></div>${toolbar}</body>`);
+  const tmpFile = makeTempHtml('tea-view', wrappedHtml);
   const expectedUrl = pathToFileURL(tmpFile).toString();
   const win = new BrowserWindow({
     width: landscape ? 1240 : 980,
@@ -299,8 +326,8 @@ function openDocWindow(html, { landscape = false, title = '文档预览' } = {})
   return win;
 }
 
-ipcMain.handle('doc:preview', (_e, html, orientation, title) => {
-  const win = openDocWindow(html, { landscape: orientation === 'landscape', title: title || '单据预览' });
+ipcMain.handle('doc:preview', (_e, html, orientation, title, exportName) => {
+  const win = openDocWindow(html, { landscape: orientation === 'landscape', title: title || '单据预览', exportName: exportName || '' });
   win.show();
   return true;
 });

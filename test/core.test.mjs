@@ -191,7 +191,7 @@ test('D-04 rules.extractCleanCity & formatDestinationName: 词典清洗不误伤
 // ============================================================
 test('D-01 compute & forms: 县级乘商务座未核定时阻断出单且不计入全额；核定后按核定额入账并列明自理差额', () => {
   const base = {
-    travelers: '张明', level: 'county', destination: '北京市',
+    travelers: '张明', level: 'county', destination: '北京市', purpose: '业务调研',
     start: '2026-11-10', end: '2026-11-12', fillDate: '2026-11-13',
     lodging: [], misc: [], files: [],
   };
@@ -389,7 +389,7 @@ test('forms & D-09: 大写金额、35天3页分页、单引号转义与非法图
 
   const appr = approvalForm(st);
   assert.ok(appr.bodies[0].includes('张&#39;明'), '单引号必须正确转义');
-  assert.ok(appr.bodies[0].includes('凯里南→北京西'));
+  assert.ok(appr.bodies[0].includes('凯里→北京'));
 
   const det = detailForm(st);
   assert.equal(det.bodies.length, 3);

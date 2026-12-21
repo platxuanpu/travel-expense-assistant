@@ -14,11 +14,12 @@
     <img class="logo-svg" src="assets/logo.svg" width="32" height="32" alt="黔东南理工差旅报销助手 Logo">
     <div class="brand-text">
       <b>黔东南理工差旅报销助手</b>
-      <span class="ver" id="ver">v2.2.0</span>
+      <span class="ver" id="ver">v2.3.0</span>
     </div>
   </div>
   <div class="toolbar">
     <button id="btnOpen" class="ghost" title="添加票据或出差文件 (Ctrl/Cmd+O)">添加票据</button>
+    <button id="btnStdLookup" class="ghost std-btn" title="速查黔东南财行〔2024〕46号各地区淡/旺季住宿标准与原件页码">46号文标准速查</button>
     <button id="btnHistory" class="ghost" title="查看并重开历史报销单，退单秒改 (Ctrl/Cmd+H)">历史记录 <em id="nHistory" class="pill hidden">0</em></button>
     <button id="btnSaveRec" class="ghost" title="保存当前报销单及原票到历史记录 (Ctrl/Cmd+S)">保存记录</button>
     <button id="btnUndo" class="ghost" title="撤销上一步修改 (Ctrl/Cmd+Shift+Z)" disabled>撤销</button>
@@ -42,7 +43,7 @@
       <div class="form">
         <div class="field-group-title">人员与职级</div>
         <div class="grid2">
-          <label><span>主出差人（姓名）</span><input id="fTravelers" placeholder="如：张明"></label>
+          <label><span>主出差人（姓名） <i class="req">*</i></span><input id="fTravelers" class="req-field" placeholder="如：张明"></label>
           <label><span>随行人员（选填）</span><input id="fCompanions" placeholder="多人逗号分隔"></label>
         </div>
         <div class="grid2">
@@ -50,18 +51,26 @@
           <label><span>填单人</span><input id="fFiller" placeholder="默认主出差人"></label>
         </div>
         <label>
-          <span>职级</span>
-          <select id="fLevel">
-            <option value="county">县级及以下（普通教职工/科级及以下）</option>
-            <option value="prefecture">州级 / 厅局级及相当职务</option>
-            <option value="provincial">省级及相当职务</option>
+          <span>职级 / 职称 <i class="req">*</i></span>
+          <select id="fLevel" class="req-field">
+            <optgroup label="行政 / 管理职级">
+              <option value="provincial">省级及相当职务</option>
+              <option value="prefecture">州级（厅局级）及相当职务</option>
+              <option value="county">县级（校领导 / 正副县处级）</option>
+              <option value="section" selected>科级及以下（含科员 / 行政教辅）</option>
+            </optgroup>
+            <optgroup label="高校专业技术职称">
+              <option value="professor">教授</option>
+              <option value="assoc_professor">副教授</option>
+              <option value="lecturer">讲师及以下（含助教 / 专任教师）</option>
+            </optgroup>
           </select>
-          <span id="levelGuide" class="field-help">普通教职工、专任教师、科级及以下均选此项</span>
+          <span id="levelGuide" class="field-help">按 46 号文「县级及以下」标准执行（校内行政管理、教辅及科级及以下人员）。</span>
         </label>
 
         <div class="field-group-title">行程与事由</div>
         <div class="grid2">
-          <label><span>出差目的地 <i class="req">*</i></span><input id="fDestination" placeholder="如：贵州省贵阳市 / 北京市"></label>
+          <label><span>出差目的地 <i class="req">*</i></span><input id="fDestination" class="req-field" placeholder="如：贵州省贵阳市 / 北京市"></label>
           <label><span>区域判定</span>
             <select id="fScope">
               <option value="auto">自动判定</option>
@@ -71,21 +80,29 @@
             </select>
           </label>
         </div>
-        <label><span>出差事由</span><input id="fPurpose" placeholder="自动从出差通知识别，可直接修改"></label>
+        <label><span>出差事由 <i class="req">*</i></span><input id="fPurpose" class="req-field" placeholder="自动从出差通知识别，可直接修改"></label>
         <label><span>出差依据文件（通知 / 邀请函）</span><input id="fBasisDoc" placeholder="自动识别或手动填写"></label>
 
         <div class="grid3">
-          <label><span>开始日期 <i class="req">*</i></span><input type="date" id="fStart"></label>
-          <label><span>结束日期 <i class="req">*</i></span><input type="date" id="fEnd"></label>
+          <label><span>开始日期 <i class="req">*</i></span><input type="date" id="fStart" class="req-field"></label>
+          <label><span>结束日期 <i class="req">*</i></span><input type="date" id="fEnd" class="req-field"></label>
           <label><span>自然天数</span><input id="fDays" disabled placeholder="自动"></label>
         </div>
+        <div id="dateOrderWarn" class="inline-err hidden">结束日期早于开始日期，请修正起止日期。</div>
 
         <div class="field-group-title">补助天数与特殊情形</div>
-        <div class="grid3">
+        <div class="grid3 grid3-eq">
           <label><span>伙食天数</span><input type="number" id="fMealDays" min="0" placeholder="自动"></label>
           <label><span>市内交通天数</span><input type="number" id="fTransitDays" min="0" placeholder="自动"></label>
-          <label><span>省亲扣除天</span><input type="number" id="fHomeVisit" min="0" value="0"></label>
+          <label title="出自 46 号文第三十一条（原PDF第9页）：仅出差期间经单位批准顺路回家省亲/办私事时填写扣除天数；普通公务出差填 0">
+            <span class="lbl-row lbl-nowrap"><span>省亲扣除</span><i class="help-badge" title="依据：黔东南财行〔2024〕46号第三十一条（原PDF第9页）：仅工作人员经单位批准在出差期间顺路回家省亲或办私事时填写扣除天数；普通公务出差填 0">?</i></span>
+            <div class="unit-input">
+              <input type="number" id="fHomeVisit" min="0" value="0" title="出自46号文第三十一条（原PDF第9页）：仅顺路回家省亲/办私事时填写，普通出差填 0">
+              <span class="unit-sfx">天</span>
+            </div>
+          </label>
         </div>
+        <div class="field-help field-help-muted">省亲扣除出自 46 号文第三十一条（第 9 页）：仅经批准顺路省亲/办私事时填，普通出差填 0。</div>
 
         <div class="checks">
           <label class="chk"><input type="checkbox" id="fOfficialCar"> 公务派车 / 单位车辆</label>
@@ -103,11 +120,12 @@
 
         <div class="grid2">
           <label>
-            <span class="lbl-row">填单日期 <button type="button" id="btnFillToday" class="link-btn">今天</button></span>
-            <input type="date" id="fFillDate">
+            <span class="lbl-row"><span>填单日期 <i class="req">*</i></span> <button type="button" id="btnFillToday" class="link-btn">今天</button></span>
+            <input type="date" id="fFillDate" class="req-field">
           </label>
           <label><span>单据张数（留空自动）</span><input type="number" id="fInvoiceCount" min="0" placeholder="自动统计"></label>
         </div>
+        <div id="invoiceCountWarn" class="inline-warn hidden"></div>
         <label><span>备注</span><input id="fNotes" placeholder="选填"></label>
       </div>
 
@@ -182,22 +200,43 @@
           </select>
         </label>
         <label class="opt-pill"><span>站点格式</span>
-          <select id="fRouteNameMode" title="切换起讫地点显示票面站名/机场名还是规范城市名">
+          <select id="fRouteNameMode" title="切换起讫地点显示标准城市名还是票面站名/机场名">
+            <option value="city" selected>标准城市</option>
             <option value="station">票面站点</option>
-            <option value="city">标准城市</option>
           </select>
         </label>
         <label class="opt-pill"><span>粘贴口径</span>
           <select id="fPasteAmountMode" title="超限额/超席别时切换粘贴单统一汇总口径">
+            <option value="raw" selected>原票票面额</option>
             <option value="claimed">实报凭证额</option>
-            <option value="raw">原票票面额</option>
           </select>
         </label>
+        <span class="grow"></span>
+        <div class="doc-zoom-grp" title="缩放右侧单据预览（不影响打印/导出尺寸）">
+          <button type="button" id="btnDocZoomOut" class="mini-btn zoom-btn" title="缩小">－</button>
+          <span id="docZoomVal" class="zoom-val">全貌</span>
+          <button type="button" id="btnDocZoomIn" class="mini-btn zoom-btn" title="放大">＋</button>
+          <button type="button" id="btnDocZoomFit" class="mini-btn zoom-btn" title="缩放至完整显示整页单据全貌">全貌</button>
+        </div>
       </div>
       <div id="blockBanner" class="block-banner hidden"></div>
       <div id="previewWrap">
-        <iframe id="preview" title="报销单据预览"></iframe>
-        <div id="emptyDoc" class="empty-doc hidden">暂无可预览单据</div>
+        <div id="previewSizer"><iframe id="preview" scrolling="no" title="报销单据预览"></iframe></div>
+        <div id="emptyDoc" class="empty-doc hidden">
+          <div class="onboard-card">
+            <h3>3 步完成差旅报销单据</h3>
+            <p class="small">纯本机离线识别，票据不上传云端，严格按黔东南财行〔2024〕46号自动核算</p>
+            <div class="onboard-steps">
+              <div class="ob-step"><b>1</b><div><strong>拖入或选择票据</strong><span>支持 PDF / OFD / ZIP / 照片 / Word 出差通知，机票火车票住宿票一股脑拖进来即可</span></div></div>
+              <div class="ob-step"><b>2</b><div><strong>核对自动提取的日期与人员</strong><span>自动回填出差人、行程日期与目的地，按 46 号文逐晚核验淡旺季住宿限额</span></div></div>
+              <div class="ob-step"><b>3</b><div><strong>一键预览打印 / 导出 PDF</strong><span>自动生成审批单、报销明细表、粘贴单、报销清单与电子发票拼版，账目严格平账</span></div></div>
+            </div>
+            <div class="onboard-actions">
+              <button type="button" id="btnOnboardOpen" class="primary">选择票据文件</button>
+              <button type="button" id="btnOnboardDemo" class="ghost">载入示例体验</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -235,6 +274,51 @@
       </div>
     </div>
     <div id="historyList" class="drawer-body"></div>
+  </div>
+</div>
+
+<!-- 46号文住宿标准速查与页码溯源弹窗 -->
+<div id="stdOverlay" class="drawer-overlay std-overlay hidden">
+  <div class="std-modal">
+    <div class="drawer-head">
+      <div>
+        <b>46号文差旅住宿标准速查与页码溯源</b>
+        <span class="std-sub">依据：《黔东南州州级党政机关差旅费管理办法》（黔东南财行〔2024〕46号）附件1-1 / 1-2</span>
+      </div>
+      <button id="btnCloseStd" class="mini-btn">关闭</button>
+    </div>
+    <div class="std-controls">
+      <label class="cf std-q"><span>搜索地区（省/市/州/县/机场/车站）</span><input id="stdSearch" placeholder="如：海口、三亚、洛阳、咸阳机场、克州、海拉尔…"></label>
+      <label class="cf"><span>入住日期</span><input type="date" id="stdCheckIn"></label>
+      <label class="cf"><span>离店日期</span><input type="date" id="stdCheckOut"></label>
+      <label class="cf"><span>职级</span>
+        <select id="stdLevel">
+          <option value="county">县级及以下人员</option>
+          <option value="prefecture">州级（厅局级）</option>
+          <option value="provincial">省级（部级）</option>
+        </select>
+      </label>
+    </div>
+    <div class="std-tip">淡/旺季严格按<b>实际入住逐晚日期</b>判定（绝不使用开票日期）；跨淡旺季月份入住自动分月拆算限额。</div>
+    <div id="stdResults" class="std-results"></div>
+  </div>
+</div>
+
+<!-- 新建确认弹窗（默认完全清空，可选保留出差人信息） -->
+<div id="resetOverlay" class="drawer-overlay std-overlay hidden">
+  <div class="reset-modal">
+    <div class="drawer-head">
+      <b>新建空白报销单</b>
+      <button type="button" id="btnCancelResetX" class="mini-btn">关闭</button>
+    </div>
+    <div class="reset-body">
+      <p>确定清空当前未保存的票据、行程、住宿及出差信息，开始一份新的报销单吗？</p>
+      <label class="chk"><input type="checkbox" id="chkKeepProfile"> 保留当前出差人姓名、部门与职级（默认不保留）</label>
+    </div>
+    <div class="reset-foot">
+      <button type="button" id="btnCancelReset" class="ghost">取消</button>
+      <button type="button" id="btnConfirmReset" class="primary">确认新建</button>
+    </div>
   </div>
 </div>
 

@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('desk', {
   readFile: (p) => ipcRenderer.invoke('file:read', p),
   extractDocText: (b64, name) => ipcRenderer.invoke('file:extractDoc', b64, name),
 
-  preview: (html, orientation, title) => ipcRenderer.invoke('doc:preview', html, orientation, title),
+  preview: (html, orientation, title, exportName) => ipcRenderer.invoke('doc:preview', html, orientation, title, exportName),
   print: (html, orientation) => ipcRenderer.invoke('doc:print', html, orientation),
   toPdf: (html, orientation, name) => ipcRenderer.invoke('doc:toPdf', html, orientation, name),
   exportBatch: (docs, folderSuggestion) => ipcRenderer.invoke('doc:exportBatch', docs, folderSuggestion),

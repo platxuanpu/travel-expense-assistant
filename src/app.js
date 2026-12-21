@@ -14,9 +14,23 @@ import {
   daysBetween,
   nightsBetween,
 } from './parse.js';
-import { compute, MODE_LABEL } from './compute.js';
+import {
+  compute,
+  MODE_LABEL,
+  extractAutoTravelers,
+  syncFolioDatesToLodging,
+  inferAutoTripDates,
+} from './compute.js';
 import { renderDoc, toHtml, DOC_LIST, yuan } from './forms.js';
-import { levelLabel, LEVEL_GUIDE, formatDestinationName, extractCleanCity } from './rules.js';
+import {
+  levelLabel,
+  normalizeLevelTier,
+  LEVEL_GUIDE,
+  formatDestinationName,
+  extractCleanCity,
+  searchLodgingStandards,
+  LODGING_SOURCE_DOC,
+} from './rules.js';
 
 const $ = (id) => document.getElementById(id);
 const today = () => {
@@ -48,7 +62,7 @@ const DEFAULT_STATE = () => ({
   recordId: '',
   travelers: '',
   companions: '',
-  level: 'county',
+  level: 'section',
   department: '',
   purpose: '',
   basisDoc: '',
@@ -67,8 +81,8 @@ const DEFAULT_STATE = () => ({
   fillDate: today(),
   invoiceCountOverride: '',
   routeDisplayMode: 'direct',
-  routeNameMode: 'station',
-  pasteAmountMode: 'claimed',
+  routeNameMode: 'city',
+  pasteAmountMode: 'raw',
   notes: '',
   legs: [],
   lodging: [],
@@ -78,6 +92,8 @@ const DEFAULT_STATE = () => ({
 
 let state = DEFAULT_STATE();
 let manualFields = new Set(); // 记录用户手动修改过的字段，绝不被新拖入票据静默覆盖
+let touchedRequiredFields = new Set(); // P2-2：必填项“迟到标红”，仅失焦或触发校验后标红
+let validationTriggered = false;
 let activeTab = 'legs';
 let activeDoc = 'detail';
 let calc = null;
@@ -85,6 +101,9 @@ let undoStack = [];
 let activeViewerFileId = null;
 let viewerZoom = 100;
 let viewerRotation = 0;
+let docZoomMode = 'fit'; // 默认缩放模式：完整查看单据全貌
+let docZoomScale = 1;
+let lastDocMeta = { w: 794, h: 1123, pages: 1, gap: 22 };
 let importAbortController = null;
 let draftTimer = null;
 let toastTimer = null;
@@ -208,15 +227,32 @@ function showToast(msg, actionText = '', onAction = null, duration = 3800) {
   toastTimer = setTimeout(() => box.classList.add('hidden'), duration);
 }
 
-function showImportNotice(lines) {
+function showImportNotice(lines, actionText = '', onAction = null) {
   const box = $('importNotice');
   if (!lines || !lines.length) { box.classList.add('hidden'); return; }
-  box.innerHTML = `<div>${lines.map((l) => `<div>• ${esc(l)}</div>`).join('')}</div><button type="button" class="mini-btn" id="closeNotice">知道了</button>`;
+  box.innerHTML = `<div>${lines.map((l) => `<div>• ${esc(l)}</div>`).join('')}</div><div style="display:flex;gap:5px;flex-shrink:0">${actionText && onAction ? `<button type="button" class="mini-btn primary-lite" id="actNotice">${esc(actionText)}</button>` : ''}<button type="button" class="mini-btn" id="closeNotice">知道了</button></div>`;
   box.classList.remove('hidden');
+  if (actionText && onAction && $('actNotice')) $('actNotice').onclick = () => onAction();
   $('closeNotice').onclick = () => box.classList.add('hidden');
 }
 
-// ---------------- 表单绑定（带用户手填保护） ----------------
+// ---------------- 表单绑定（带用户手填保护与 P2-2 必填迟到标红） ----------------
+const REQUIRED_FIELDS = ['travelers', 'level', 'destination', 'purpose', 'start', 'end', 'fillDate'];
+
+function isBlankInitialState() {
+  return (
+    !state.files.length &&
+    !state.legs.length &&
+    !state.lodging.length &&
+    !state.misc.length &&
+    !String(state.destination || '').trim() &&
+    !String(state.purpose || '').trim() &&
+    !String(state.travelers || '').trim() &&
+    !state.start &&
+    !state.end
+  );
+}
+
 function bindForm() {
   for (const k of FIELDS) {
     const el = $(F[k]);
@@ -226,9 +262,16 @@ function bindForm() {
       pushUndo();
       const v = el.type === 'checkbox' ? el.checked : el.value;
       if (v !== '' && v !== false) manualFields.add(k);
-      else if (['destination', 'start', 'end', 'purpose', 'basisDoc'].includes(k)) manualFields.delete(k);
+      else if (['destination', 'start', 'end', 'purpose', 'basisDoc', 'travelers', 'companions'].includes(k)) manualFields.delete(k);
+      if (REQUIRED_FIELDS.includes(k)) touchedRequiredFields.add(k);
       setField(k, v);
     });
+    if (REQUIRED_FIELDS.includes(k)) {
+      el.addEventListener('blur', () => {
+        touchedRequiredFields.add(k);
+        updateRequiredFieldHighlights();
+      });
+    }
   }
   for (const [id, key] of [['fMealDays', 'mealDays'], ['fTransitDays', 'transitDays']]) {
     $(id).addEventListener('input', () => {
@@ -243,6 +286,7 @@ function bindForm() {
     pushUndo();
     state.fillDate = today();
     manualFields.add('fillDate');
+    touchedRequiredFields.add('fillDate');
     syncForm();
     recompute();
   };
@@ -250,16 +294,10 @@ function bindForm() {
 
 function setField(k, v) {
   state[k] = v;
-  if (k === 'start' || k === 'end') {
-    if (state.start && state.end && state.end < state.start) {
-      if (k === 'end') { state.start = state.end; $(F.start).value = state.end; }
-      else { state.end = state.start; $(F.end).value = state.start; }
-      showToast('已自动调整起止日期，避免结束日期早于开始日期');
-    }
-    if (!manualFields.has('fillDate') && state.end) {
-      state.fillDate = state.end;
-      $(F.fillDate).value = state.fillDate;
-    }
+  // P1-1：日期倒挂绝不静默改回用户输入，保留输入并由即时红框与提示引导修正
+  if ((k === 'start' || k === 'end') && !manualFields.has('fillDate') && state.end && (!state.start || state.end >= state.start)) {
+    state.fillDate = state.end;
+    $(F.fillDate).value = state.fillDate;
   }
   if (k === 'meetingFullBoard') {
     // P1-02：保持 mealDays/transitDays 为 null，交由 compute.js 纯函数按往返 2 天实时封顶
@@ -273,7 +311,7 @@ function setField(k, v) {
     $('carTypeWrap').classList.toggle('hidden', !v);
   }
   if (k === 'level') {
-    $('levelGuide').textContent = LEVEL_GUIDE[v] || '';
+    $('levelGuide').textContent = LEVEL_GUIDE[v] || LEVEL_GUIDE[normalizeLevelTier(v)] || '';
   }
   recompute();
 }
@@ -285,52 +323,27 @@ function syncForm() {
     if (el.type === 'checkbox') el.checked = !!state[k];
     else el.value = state[k] ?? '';
   }
+  const lvEl = $(F.level);
+  if (lvEl && !lvEl.value) {
+    state.level = normalizeLevelTier(state.level);
+    lvEl.value = state.level;
+  }
   $('fMealDays').value = state.mealDays ?? '';
   $('fTransitDays').value = state.transitDays ?? '';
   $('carTypeWrap').classList.toggle('hidden', !state.officialCar);
-  $('levelGuide').textContent = LEVEL_GUIDE[state.level] || '';
+  $('levelGuide').textContent = LEVEL_GUIDE[state.level] || LEVEL_GUIDE[normalizeLevelTier(state.level)] || '';
 }
 
-// ---------------- 智能行程聚类、起止日期与目的地推断 ----------------
+// ---------------- 智能行程聚类、起止日期、出差人与目的地推断 ----------------
 function recomputeAutoMeta() {
-  // 1) 从真实票据中收集日期（优先级：交通乘车日 / 住宿入离店日 > 通知会议时间）
-  const ticketDates = [];
-  for (const l of state.legs) if (l.date) ticketDates.push(l.date);
-  for (const l of state.lodging) {
-    if (l.checkIn) ticketDates.push(l.checkIn);
-    if (l.checkOut) ticketDates.push(l.checkOut);
-    else if (!l.checkIn && l.invoiceDate) ticketDates.push(l.invoiceDate);
-  }
+  // 0) P0-1/P0-4：优先将酒店账单/水单（lodging-folio）的入离店日期互补回填至缺日期的住宿税票
+  syncFolioDatesToLodging(state.lodging, state.files);
 
-  let bestStart = '', bestEnd = '';
-  if (ticketDates.length) {
-    // 聚类防混票：若某几张票集中在 25 天内，踢出远离主簇的“别次出差”离群日期
-    const sorted = [...ticketDates].sort();
-    let bestCluster = [sorted[0]];
-    for (let i = 0; i < sorted.length; i++) {
-      const cluster = [];
-      for (let j = i; j < sorted.length; j++) {
-        if (daysBetween(sorted[i], sorted[j]) <= 25) cluster.push(sorted[j]);
-      }
-      if (cluster.length > bestCluster.length || (cluster.length === bestCluster.length && cluster[cluster.length - 1] > bestCluster[bestCluster.length - 1])) {
-        bestCluster = cluster;
-      }
-    }
-    bestStart = bestCluster[0];
-    bestEnd = bestCluster[bestCluster.length - 1];
-  } else {
-    // 仅在无任何票据日期时，参考出差通知里的会议起止日
-    const doc = state.files.find((f) => f.kind === 'doc' && !f.ignored && !f.duplicateOf && f.data?.start);
-    if (doc) {
-      bestStart = doc.data.start;
-      bestEnd = doc.data.end || doc.data.start;
-    }
-  }
-
+  // 1) 从真实行程/入住日（绝不把无晚数的开票日强压为 start === end = 0 晚）推断起止日期
+  const { start: bestStart, end: bestEnd } = inferAutoTripDates(state.legs, state.lodging, state.files);
   if (!manualFields.has('start') && bestStart) state.start = bestStart;
   if (!manualFields.has('end') && bestEnd) state.end = bestEnd;
-  if (state.start && state.end && state.end < state.start) {
-    // 起止倒挂自动纠正
+  if (!manualFields.has('start') && !manualFields.has('end') && state.start && state.end && state.end < state.start) {
     const tmp = state.start;
     state.start = state.end;
     state.end = tmp;
@@ -339,7 +352,20 @@ function recomputeAutoMeta() {
     state.fillDate = state.end;
   }
 
-  // 2) 目的地加权推断（基于行政词典 + 枢纽映射清洗站名，彻底修复济南/渭南/上海虹桥等问题 D-04）
+  // 2) P0-2：从已解析的车票/机票乘车人自动回填出差人（不覆盖用户手动输入内容）
+  const autoNames = extractAutoTravelers(state.legs, state.files);
+  if (autoNames.length) {
+    if (!manualFields.has('travelers') && !String(state.travelers || '').trim()) {
+      state.travelers = autoNames[0];
+    }
+    if (autoNames.length > 1 && !manualFields.has('companions') && !String(state.companions || '').trim()) {
+      const mainName = String(state.travelers || '').trim();
+      const rest = autoNames.filter((x) => x !== mainName);
+      if (rest.length) state.companions = rest.join('、');
+    }
+  }
+
+  // 3) 目的地加权推断（基于行政词典 + 枢纽映射清洗站名，彻底修复济南/渭南/上海虹桥等问题 D-04）
   if (!manualFields.has('destination')) {
     const scoreMap = {};
     const addVote = (raw, weight) => {
@@ -359,6 +385,9 @@ function recomputeAutoMeta() {
     for (const f of state.files) {
       if (f.kind === 'doc' && !f.ignored && !f.duplicateOf && f.data?.place) {
         addVote(f.data.place, 2);
+      }
+      if (f.kind === 'lodging-folio' && !f.ignored && !f.duplicateOf && f.data?.cities?.length) {
+        addVote(f.data.cities[0], 2);
       }
     }
     const winner = Object.entries(scoreMap).sort((a, b) => b[1] - a[1])[0]?.[0];
@@ -428,6 +457,7 @@ async function handleFiles(rawList) {
 
   let dupCount = 0;
   let errCount = 0;
+  const failedItems = [];
   for (let i = 0; i < queue.length; i++) {
     if (signal.aborted) {
       notices.push(`已手动取消，剩余 ${queue.length - i} 个文件未处理`);
@@ -469,6 +499,7 @@ async function handleFiles(rawList) {
     const finalizeEntry = (item) => {
       if (item.error) {
         errCount += 1;
+        failedItems.push(item);
         return;
       }
       const strongDup = state.files.find((other) =>
@@ -561,8 +592,23 @@ async function handleFiles(rawList) {
 
   importAbortController = null;
   hideProgress();
-  if (notices.length) showImportNotice(notices);
-  setStatus(`已处理 ${queue.length} 个文件${dupCount ? `，拦截 ${dupCount} 张重复票` : ''}${errCount ? `，${errCount} 个失败` : ''} · 点击任意条目可并排对照原票`);
+  if (failedItems.length) {
+    const names = failedItems.map((x) => `${x.name}（${x.error}）`).slice(0, 3).join('；');
+    notices.unshift(`已跳过 ${failedItems.length} 个异常文件（损坏或无可读文字）：${names}${failedItems.length > 3 ? '…' : ''}`);
+  }
+  if (notices.length) {
+    const firstFailed = failedItems[0];
+    showImportNotice(
+      notices,
+      firstFailed ? '定位异常文件' : '',
+      firstFailed ? () => {
+        const card = $('fileList')?.querySelector(`.fcard[data-fid="${firstFailed.id}"]`);
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        openViewer(firstFailed.id);
+      } : null
+    );
+  }
+  setStatus(`已处理 ${queue.length} 个文件${dupCount ? `，拦截 ${dupCount} 张重复票` : ''}${errCount ? `，跳过 ${errCount} 个异常文件` : ''} · 点击任意条目可并排对照原票`);
 }
 
 function mergeFileToEntries(f) {
@@ -626,6 +672,7 @@ function mergeFileToEntries(f) {
         fileId: f.id,
         hotel: d.hotel || '',
         invoiceNo: d.invoiceNo || '',
+        orderNo: d.orderNo || '',
         invoiceDate: d.invoiceDate || '',
         checkIn: d.checkIn || '',
         checkOut: d.checkOut || '',
@@ -689,7 +736,7 @@ function reclassifyFile(fileId, newKind) {
     // P1-04：按用户指定类别强制执行目标提取器（即使此前被拦截为不予报销/红冲/未知，也保留人工兜底通道）
     const prevAmt = f.data?.amount || 0;
     const prevDate = f.data?.date || f.data?.invoiceDate || '';
-    const extracted = extractByKind(newKind, f.text || '');
+    const extracted = extractByKind(newKind, f.text || '', f.name || '');
     f.data = {
       ...extracted,
       amount: extracted.amount || prevAmt,
@@ -724,6 +771,7 @@ const RECLASSIFY_OPTIONS = [
   ['plane', '飞机票'],
   ['ship', '轮船票'],
   ['lodging', '住宿发票'],
+  ['lodging-folio', '住宿附单(不计)'],
   ['transport-other', '长途汽车'],
   ['invoice-other', '其他费用'],
   ['doc', '出差通知'],
@@ -743,6 +791,7 @@ function renderFiles() {
   box.innerHTML = '';
   for (const f of state.files) {
     const el = document.createElement('div');
+    el.dataset.fid = f.id;
     const isWarn = !f.error && !f.duplicateOf && !f.ignored && (f.kind === 'unknown' || f.kind === 'dining' || f.kind === 'non-reimbursable' || f.kind === 'void-red' || Boolean(f.suspectedDuplicateOf));
     el.className = 'fcard' + (f.status === 'error' ? ' err' : f.duplicateOf || f.ignored ? ' dup' : isWarn ? ' warn-card' : '');
 
@@ -752,13 +801,14 @@ function renderFiles() {
       f.pages ? `${f.pages} 页` : '',
       f.fromZip ? `来自 ${f.fromZip}` : '',
       f.ocr ? 'OCR' : '',
+      f.kind === 'lodging-folio' && !f.ignored ? '住宿明细附单（不重复计费）' : '',
       f.duplicateOf ? `重复于「${f.duplicateOf}」（已拦截）` : '',
       f.suspectedDuplicateOf && !f.ignored ? `疑似重复于「${f.suspectedDuplicateOf}」（已保留·请核对）` : '',
       f.error ? f.error : '',
     ].filter(Boolean);
 
     const curVal = f.ignored ? 'ignored' : (RECLASSIFY_OPTIONS.some((o) => o[0] === f.kind) ? f.kind : 'ignored');
-    const selClass = f.error ? 'is-err' : (f.kind === 'non-reimbursable' || f.kind === 'void-red') ? 'is-reject' : f.kind === 'doc' ? 'is-doc' : f.kind === 'dining' ? 'is-dining' : '';
+    const selClass = f.error ? 'is-err' : (f.kind === 'non-reimbursable' || f.kind === 'void-red') ? 'is-reject' : (f.kind === 'doc' || f.kind === 'lodging-folio') ? 'is-doc' : f.kind === 'dining' ? 'is-dining' : '';
 
     el.innerHTML = `
       <div class="ficon">${extLabel}</div>
@@ -828,6 +878,38 @@ function recompute(renderDocsFlag = true, renderTabFlag = true) {
   _recompRAF = requestAnimationFrame(() => { _recompRAF = null; _doRecompute(renderDocsFlag, renderTabFlag); });
 }
 
+function updateRequiredFieldHighlights() {
+  const show = (k, isInvalid, force = false) => {
+    const el = $(F[k]);
+    if (!el) return;
+    const active = Boolean(isInvalid && (force || validationTriggered || touchedRequiredFields.has(k)));
+    el.classList.toggle('field-req-empty', active);
+  };
+  show('travelers', !String(state.travelers || '').trim());
+  show('level', !String(state.level || '').trim());
+  show('destination', !String(state.destination || '').trim());
+  show('purpose', !String(state.purpose || '').trim());
+  show('start', !state.start || Boolean(calc?.dateInverted), Boolean(calc?.dateInverted));
+  show('end', !state.end || Boolean(calc?.dateInverted), Boolean(calc?.dateInverted));
+  show('fillDate', !state.fillDate);
+  const dow = $('dateOrderWarn');
+  if (dow) dow.classList.toggle('hidden', !calc?.dateInverted);
+}
+
+function focusOverClassInput(legId = '') {
+  activeTab = 'legs';
+  renderTab();
+  setTimeout(() => {
+    const sel = legId ? `.card-edit[data-id="${legId}"] input[data-k="approvedAmount"]` : '.overclass-bar input[data-k="approvedAmount"]';
+    const inp = $('tabBody')?.querySelector(sel);
+    if (inp) {
+      inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      inp.focus();
+      inp.select();
+    }
+  }, 20);
+}
+
 function _doRecompute(renderDocsFlag, renderTabFlag = true) {
   if (Number(state.homeVisitDays) < 0) state.homeVisitDays = 0;
   if (state.officialCar && state.carType === 'bus') state.carType = 'own';
@@ -841,10 +923,25 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
   $('fTransitDays').placeholder = calc.days ? `自动 ${calc.days}` : '自动';
   $('fInvoiceCount').placeholder = `自动 ${calc.autoInvoiceCount} 张`;
 
-  // 必填项高亮提示
-  $('fDestination').classList.toggle('field-warn', !state.destination);
-  $('fStart').classList.toggle('field-warn', !state.start || calc.dateInverted);
-  $('fEnd').classList.toggle('field-warn', !state.end || calc.dateInverted);
+  // P1-6：手动修改单据张数与系统识别数不一致时就地黄条提醒
+  const cntWarn = $('invoiceCountWarn');
+  if (cntWarn) {
+    const hasManualCnt = state.invoiceCountOverride !== '' && state.invoiceCountOverride != null;
+    const mismatch = hasManualCnt && Number(state.invoiceCountOverride) !== calc.autoInvoiceCount;
+    cntWarn.textContent = mismatch ? `系统识别到 ${calc.autoInvoiceCount} 张有效票据，当前手动填写为 ${calc.invoiceCount} 张，请核对。` : '';
+    cntWarn.classList.toggle('hidden', !mismatch);
+  }
+
+  // P2-2：必填项迟到标红（冷启动空白不铺满报错红框，失焦/日期倒挂/点导出校验后标红）
+  updateRequiredFieldHighlights();
+
+  // P1-7：空白首屏将「添加票据」提升为主按钮
+  const blankInit = isBlankInitialState();
+  const btnOpen = $('btnOpen');
+  if (btnOpen) {
+    btnOpen.classList.toggle('primary', blankInit);
+    btnOpen.classList.toggle('ghost', !blankInit);
+  }
 
   // 区域判定信息卡片
   const loc = calc.loc;
@@ -857,10 +954,27 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
     unknown: '待判定',
   }[calc.scope] || '待判定';
   const west = calc.mRate === 120;
+  const stdBadge = calc.primaryLodgingStd
+    ? (calc.primaryLodgingStd.isPeak
+        ? ` <span class="std-badge peak" style="padding:0 5px;font-size:10px">旺季上浮</span>`
+        : (calc.primaryLodgingStd.hasPeak ? ` <span class="std-badge off" style="padding:0 5px;font-size:10px">平季</span>` : ''))
+    : '';
+  const stdBtn = `<button type="button" class="std-inline-btn" id="btnVerifyStdScope" title="打开46号文标准速查并自动带入当前地点、入住日期与职级">核验46号文依据</button>`;
   const lodgingText = calc.nightly
-    ? `${loc.areaName} 限额 <b>${calc.nightly}</b> 元/人/天（${levelLabel(calc.primaryLevel)}）`
-    : '住宿限额：请填写准确的省/市名称';
-  $('scopeInfo').innerHTML = `区域：<b>${scopeText}</b>${state.scopeOverride !== 'auto' ? '（手动）' : ''} · 伙食 <b>${calc.mRate}</b> 元/天${west ? '（藏青新）' : ''} · 市内交通 <b>${calc.tRate}</b> 元/天${state.officialCar ? '（公务派车不报）' : ''}<br>${lodgingText} · 共 ${calc.nights} 晚`;
+    ? `${loc.areaName} 限额 <b>${calc.nightly}</b> 元/人/天${stdBadge}（${levelLabel(calc.primaryLevel)}）${calc.lodgingSourcePage ? ` · ${calc.lodgingSourcePage}` : ''}${stdBtn}`
+    : `住宿限额：请填写准确的省/市名称${stdBtn}`;
+  const displayNights = state.lodging.length ? calc.lodgingNights : calc.nights;
+  const nightsMismatchNote = state.lodging.length && calc.nights > 0 && calc.lodgingNights !== calc.nights ? `（行程 ${calc.nights} 晚）` : '';
+  $('scopeInfo').innerHTML = `区域：<b>${scopeText}</b>${state.scopeOverride !== 'auto' ? '（手动）' : ''} · 伙食 <b>${calc.mRate}</b> 元/天${west ? '（藏青新）' : ''} · 市内交通 <b>${calc.tRate}</b> 元/天${state.officialCar ? '（公务派车不报）' : ''}<br>${lodgingText} · 共 ${displayNights} 晚${nightsMismatchNote}`;
+  const btnScopeStd = $('btnVerifyStdScope');
+  if (btnScopeStd) {
+    btnScopeStd.onclick = () => openStdLookup({
+      query: state.lodging[0]?.city || state.destination || '',
+      checkIn: state.lodging[0]?.checkIn || state.start || '',
+      checkOut: state.lodging[0]?.checkOut || state.end || '',
+      level: calc.primaryLevel,
+    });
+  }
 
   // 费用汇总表
   const rows = [
@@ -881,10 +995,15 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
   nWarnEl.textContent = warnCount;
   nWarnEl.classList.toggle('has-warn', warnCount > 0);
 
-  // 顶部与右侧阻断状态指示（确保绝不静音打出废单）
+  // 顶部与右侧阻断状态指示（确保绝不静音打出废单，支持超席别一键聚焦核定框 P1-2）
   const badge = $('readyBadge');
   const banner = $('blockBanner');
-  if (calc.canExport) {
+  if (blankInit) {
+    badge.className = 'ready-badge';
+    badge.textContent = '待导入票据';
+    badge.onclick = () => $('btnOpen')?.click();
+    banner.classList.add('hidden');
+  } else if (calc.canExport) {
     badge.className = 'ready-badge ok';
     badge.textContent = warnCount ? `可出单（${warnCount} 项提醒）` : '校验通过 · 可直接打印';
     badge.onclick = () => { activeTab = 'warnings'; renderTab(); };
@@ -893,8 +1012,12 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
     badge.className = 'ready-badge err';
     badge.textContent = `有 ${calc.blockingErrors.length} 项待补全`;
     badge.onclick = () => { activeTab = 'warnings'; renderTab(); };
-    banner.innerHTML = `<span><b>出单前需先处理：</b>${esc(calc.blockingErrors[0].msg)}</span><button type="button" class="mini-btn" id="btnViewErrs">查看全部(${calc.blockingErrors.length})</button>`;
+    const overClassLeg = state.legs.find((l) => calc.legClaims?.[l.id]?.needsApprove);
+    banner.innerHTML = `<span><b>出单前需先处理：</b>${esc(calc.blockingErrors[0].msg)}</span><div style="display:flex;gap:5px;flex-shrink:0">${overClassLeg ? `<button type="button" class="mini-btn primary-lite" id="btnFocusApprove">去填核定额</button>` : ''}<button type="button" class="mini-btn" id="btnViewErrs">查看全部(${calc.blockingErrors.length})</button></div>`;
     banner.classList.remove('hidden');
+    if (overClassLeg && $('btnFocusApprove')) {
+      $('btnFocusApprove').onclick = () => focusOverClassInput(overClassLeg.id);
+    }
     $('btnViewErrs').onclick = () => { activeTab = 'warnings'; renderTab(); };
   }
 
@@ -905,6 +1028,13 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
 
 // ---------------- 中间卡片式明细编辑器 ----------------
 function renderTab() {
+  // P1-2：卡片重建时保留当前正在编辑的输入框焦点与光标位置（避免改席别/职级丢光标）
+  const activeEl = document.activeElement;
+  const activeCard = activeEl?.closest?.('#tabBody .card-edit[data-id]');
+  const restoreFocus = activeCard && activeEl?.dataset?.k
+    ? { id: activeCard.dataset.id, k: activeEl.dataset.k, selStart: activeEl.selectionStart, selEnd: activeEl.selectionEnd }
+    : null;
+
   document.querySelectorAll('.sub-tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === activeTab));
   const box = $('tabBody');
   if (activeTab === 'legs') {
@@ -927,15 +1057,17 @@ function renderTab() {
               <input data-k="approvedAmount" type="number" step="0.01" min="0" value="${l.approvedAmount ?? ''}" placeholder="核定报销额">
             </div>`
           : '';
+        const planeOptMissing = l.mode === 'plane' ? [!codeVal && '航班号(待补)', !l.time && '起飞时刻(待补)'].filter(Boolean) : [];
         const extraBadges = [
-          warnDate && '乘车日期',
+          warnDate && '乘机/乘车日期(待补)',
           warnRoute && '起讫站',
           warnAmt && '金额',
           outRange && '日期疑属别次行程',
           lc.ambiguousMixedClass && '合单请指定乘车人/职级',
+          ...planeOptMissing,
         ].filter(Boolean).join(' / ');
         return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${esc(l.id)}">
-          ${needsCheck && !lc.needsApprove ? `<span class="badge-check">请核对：${extraBadges}</span>` : ''}
+          ${extraBadges && !lc.needsApprove ? `<span class="badge-check">请核对：${extraBadges}</span>` : ''}
           <div class="card-row leg-r1">
             <label class="cf"><span>乘车/乘机日期</span><input data-k="date" type="date" value="${esc(l.date || '')}" class="${warnDate || outRange ? 'field-warn' : ''}"></label>
             <label class="cf"><span>出发地</span><input data-k="from" value="${esc(l.from)}" placeholder="如：凯里南" class="${!l.from ? 'field-warn' : ''}"></label>
@@ -950,7 +1082,7 @@ function renderTab() {
             <label class="cf"><span>交通方式</span>
               <select data-k="mode">${['train', 'plane', 'ship', 'bus', 'car', 'other'].map((m) => `<option value="${m}" ${l.mode === m ? 'selected' : ''}>${MODE_LABEL[m]}</option>`).join('')}</select>
             </label>
-            <label class="cf"><span>${l.mode === 'plane' ? '航班号' : '车次'}</span><input data-k="${codeKey}" value="${esc(codeVal)}" placeholder="${l.mode === 'plane' ? '如 CA1234' : '如 G2986'}"></label>
+            <label class="cf"><span>${l.mode === 'plane' ? '航班号' : '车次'}</span><input data-k="${codeKey}" value="${esc(codeVal)}" placeholder="${l.mode === 'plane' ? '待补 如 CA1234' : '如 G2986'}"></label>
             <label class="cf"><span>席别 / 舱位</span><input data-k="seatClass" value="${esc(l.seatClass)}" placeholder="如：二等座"></label>
             <label class="cf"><span>票价 (元)</span><input data-k="amount" type="number" step="0.01" value="${l.amount || ''}" class="${warnAmt ? 'field-warn' : ''}"></label>
             <label class="cf"><span>机建/附加</span><input data-k="fee" type="number" step="0.01" value="${l.fee || ''}" placeholder="0"></label>
@@ -979,31 +1111,52 @@ function renderTab() {
       box.innerHTML = `<div class="empty">暂无住宿发票。<br>拖入酒店或携程/同程代订住宿发票后自动识别金额与入住晚数。</div>
         <button type="button" class="addbtn" id="addLodging">＋ 手动添加住宿发票</button>`;
     } else {
+      const dupIds = new Set(calc?.suspectedDupLodgingIds || []);
       box.innerHTML = state.lodging.map((l) => {
         const warnNights = !(Number(l.nights) > 0);
+        const warnDatesMissing = !l.checkIn || !l.checkOut;
         const warnAmt = !(Number(l.amount) > 0);
-        const needsCheck = warnNights || warnAmt;
+        const exceedOneNight = Boolean(warnNights && calc?.nightly && Number(l.amount) > calc.nightly);
+        const isDupLodge = dupIds.has(l.id);
+        const needsCheck = warnNights || warnAmt || isDupLodge || warnDatesMissing;
+        const checkReasons = [
+          exceedOneNight ? '晚数待确认（金额高于单晚标准，请核填晚数以免误判超标）' : (warnNights && '晚数待确认（影响限额！）'),
+          !warnNights && warnDatesMissing && '入离店日期待确认',
+          warnAmt && '发票金额',
+        ].filter(Boolean).join(' / ');
         return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${esc(l.id)}">
-          ${needsCheck ? `<span class="badge-check">请对照发票备注栏核对：${[warnNights && '住宿晚数（影响限额！）', warnAmt && '发票金额'].filter(Boolean).join(' / ')}</span>` : ''}
+          ${checkReasons ? `<span class="badge-check">请核对：${checkReasons}</span>` : ''}
+          ${l._datesFromFolio ? `<div class="small" style="color:var(--ok)">✓ 入离店日期已自动从酒店附单「${esc(l._datesFromFolio)}」互补回填</div>` : ''}
+          ${isDupLodge ? `<div class="dup-lodge-bar"><span>疑似与同次住宿发票重复（区间及金额相近）</span><button type="button" class="mini-btn danger btn-ignore-dup">一键忽略重复票</button></div>` : ''}
           <div class="card-row lodge-r1">
             <label class="cf"><span>酒店 / 宾馆名称</span><input data-k="hotel" value="${esc(l.hotel)}" placeholder="酒店名称"></label>
-            <label class="cf"><span>住宿晚数</span><input data-k="nights" type="number" min="1" value="${l.nights || ''}" placeholder="几晚" class="${warnNights ? 'field-warn' : ''}"></label>
+            <label class="cf"><span>住宿晚数</span><input data-k="nights" type="number" min="1" value="${l.nights || ''}" placeholder="待确认" class="${warnNights ? 'field-warn' : ''}"></label>
             <label class="cf"><span>发票金额 (元)</span><input data-k="amount" type="number" step="0.01" value="${l.amount || ''}" class="${warnAmt ? 'field-warn' : ''}"></label>
             <div class="card-ops">
+              <button type="button" class="mini-btn btn-std-check" title="带入本条住宿城市与入住日期核验46号文标准">查依据</button>
               ${l.fileId ? `<button type="button" class="mini-btn btn-orig" title="在右侧并排对照原票核对备注栏">原票</button>` : ''}
               <button type="button" class="fx" title="删除此住宿记录">✕</button>
             </div>
           </div>
           <div class="card-row lodge-r2">
-            <label class="cf"><span>入住日期</span><input data-k="checkIn" type="date" value="${esc(l.checkIn || '')}"></label>
-            <label class="cf"><span>离店日期</span><input data-k="checkOut" type="date" value="${esc(l.checkOut || '')}"></label>
+            <label class="cf"><span>入住日期</span><input data-k="checkIn" type="date" value="${esc(l.checkIn || '')}" class="${warnDatesMissing ? 'field-warn' : ''}"></label>
+            <label class="cf"><span>离店日期</span><input data-k="checkOut" type="date" value="${esc(l.checkOut || '')}" class="${warnDatesMissing ? 'field-warn' : ''}"></label>
             <label class="cf"><span>开票日期</span><input data-k="invoiceDate" type="date" value="${esc(l.invoiceDate || '')}"></label>
             <label class="cf"><span>住宿城市</span><input data-k="city" value="${esc(l.city || '')}" placeholder="多城可填"></label>
           </div>
         </div>`;
       }).join('') +
         `<button type="button" class="addbtn" id="addLodging">＋ 添加住宿发票</button>
-         ${calc.lodgingLimit ? `<div class="small" style="margin-top:6px">住宿总限额：<b>${yuan(calc.lodgingLimit)} 元</b>${calc.isMultiCityLodging ? '（已按各住宿城市分别核定）' : ''} ${calc.lodgingTotal > calc.lodgingLimit ? `，发票 ${yuan(calc.lodgingTotal)} 元超出 ${yuan(calc.lodgingTotal - calc.lodgingLimit)} 元自理` : '（在限额内据实报销）'}</div>` : ''}`;
+         ${calc.lodgingLimit ? `<div class="small" style="margin-top:6px">住宿总限额：<b>${yuan(calc.lodgingLimit)} 元</b>（按 ${calc.lodgingNights} 晚核算）${calc.lodgingCrossSeason ? '（跨淡/旺季逐晚拆算）' : calc.lodgingHasPeak ? '（含旺季上浮）' : ''}${calc.isMultiCityLodging ? '（多城分段核算）' : ''}${calc.lodgingBreakdownText ? `<br>${esc(calc.lodgingBreakdownText)}` : ''} ${calc.lodgingTotal > calc.lodgingLimit ? `；发票 ${yuan(calc.lodgingTotal)} 元超出 ${yuan(calc.lodgingTotal - calc.lodgingLimit)} 元自理` : '（限额内据实报销）'} <button type="button" class="std-inline-btn" id="btnVerifyStdTab">核验46号文依据</button></div>` : ''}`;
+      const btnTabStd = $('btnVerifyStdTab');
+      if (btnTabStd) {
+        btnTabStd.onclick = () => openStdLookup({
+          query: state.lodging[0]?.city || state.destination || '',
+          checkIn: state.lodging[0]?.checkIn || state.start || '',
+          checkOut: state.lodging[0]?.checkOut || state.end || '',
+          level: calc.primaryLevel,
+        });
+      }
     }
     bindCardRows(state.lodging, '#addLodging', { hotel: '', checkIn: state.start || '', checkOut: state.end || '', nights: calc.nights || 1, invoiceDate: state.end || '', city: '', amount: 0, cities: [] });
   } else if (activeTab === 'misc') {
@@ -1028,8 +1181,38 @@ function renderTab() {
     bindCardRows(state.misc, '#addMisc', { item: '', amount: 0, date: state.start || '' });
   } else {
     box.innerHTML = calc.warnings.length
-      ? calc.warnings.map((w) => `<div class="warn ${w.level}"><b>${w.blocking ? '[阻断] ' : ''}</b>${esc(w.msg)}${w.cite ? `<span class="cite">政策依据：${esc(w.cite)}</span>` : ''}</div>`).join('')
+      ? calc.warnings.map((w) => {
+          const isLodgingWarn = /住宿|午休房|限额/.test(w.msg);
+          const isOverClassWarn = /超等级|核定报销额/.test(w.msg);
+          const btn = isLodgingWarn
+            ? ' <button type="button" class="std-inline-btn btn-warn-std">核验46号文依据</button>'
+            : isOverClassWarn
+              ? ' <button type="button" class="std-inline-btn btn-warn-approve">去填核定额</button>'
+              : '';
+          return `<div class="warn ${w.level}"><b>${w.blocking ? '[阻断] ' : ''}</b>${esc(w.msg)}${btn}${w.cite ? `<span class="cite">政策依据：${esc(w.cite)}</span>` : ''}</div>`;
+        }).join('')
       : '<div class="empty">全部校验通过，暂无异常提示。</div>';
+    box.querySelectorAll('.btn-warn-std').forEach((btn) => {
+      btn.onclick = () => openStdLookup({
+        query: state.lodging[0]?.city || state.destination || '',
+        checkIn: state.lodging[0]?.checkIn || state.start || '',
+        checkOut: state.lodging[0]?.checkOut || state.end || '',
+        level: calc?.primaryLevel || state.level,
+      });
+    });
+    box.querySelectorAll('.btn-warn-approve').forEach((btn) => {
+      btn.onclick = () => focusOverClassInput();
+    });
+  }
+
+  if (restoreFocus) {
+    const target = $('tabBody')?.querySelector(`.card-edit[data-id="${restoreFocus.id}"] [data-k="${restoreFocus.k}"]`);
+    if (target) {
+      target.focus();
+      if (typeof restoreFocus.selStart === 'number' && target.setSelectionRange) {
+        try { target.setSelectionRange(restoreFocus.selStart, restoreFocus.selEnd); } catch { /* ignore */ }
+      }
+    }
   }
 }
 
@@ -1051,10 +1234,23 @@ function bindCardRows(arr, addSel, blank) {
             if (nInp) nInp.value = diff;
           }
         }
-        // 仅在切换交通方式或席别（可能触发/解除超席别核定栏）时重建卡片 DOM，避免普通打字丢光标
-        recompute(true, k === 'mode' || k === 'seatClass');
+        // P1-2：切换交通方式、席别或适用职级时即时同步重建卡片，立即显现/隐藏超席别核定额输入框（且已保留光标）
+        recompute(true, k === 'mode' || k === 'seatClass' || k === 'travelerLevel' || k === 'approvedAmount');
       });
     });
+    const ignoreDupBtn = card.querySelector('.btn-ignore-dup');
+    if (ignoreDupBtn) {
+      ignoreDupBtn.onclick = () => card.querySelector('.fx')?.click();
+    }
+    const stdBtn = card.querySelector('.btn-std-check');
+    if (stdBtn) {
+      stdBtn.onclick = () => openStdLookup({
+        query: item.city || state.destination || '',
+        checkIn: item.checkIn || state.start || '',
+        checkOut: item.checkOut || state.end || '',
+        level: calc?.primaryLevel || state.level,
+      });
+    }
     const origBtn = card.querySelector('.btn-orig');
     if (origBtn) origBtn.onclick = () => openViewer(item.fileId);
     card.querySelector('.fx').onclick = () => {
@@ -1090,8 +1286,34 @@ function bindCardRows(arr, addSel, blank) {
   }
 }
 
-// ---------------- 右侧单据预览 ----------------
+// ---------------- 右侧单据预览（默认全貌缩放 + 手动缩放控制 + 消除双滚动条 P1-9） ----------------
 const PAPER = { portrait: [794, 1123], landscape: [1123, 794] };
+function computeDocFitScale(w, h) {
+  const wrap = $('previewWrap');
+  // 留出容器 padding(24px) 与纵向滚动条余量(16px)，防止触发多余横向滚动条
+  const availW = Math.max(240, (wrap?.clientWidth || 640) - 40);
+  const availH = Math.max(240, (wrap?.clientHeight || 720) - 28);
+  return Math.max(0.3, Math.min(availW / w, availH / h, 1));
+}
+
+function applyDocZoom() {
+  const fr = $('preview');
+  const sizer = $('previewSizer');
+  const wrap = $('previewWrap');
+  if (!fr || !sizer || !wrap || sizer.classList.contains('hidden')) return;
+  const { w, h, pages, gap } = lastDocMeta;
+  const scale = docZoomMode === 'fit' ? computeDocFitScale(w, h) : Math.max(0.3, Math.min(2.2, docZoomScale));
+  docZoomScale = scale;
+  const naturalH = h * pages + gap * (pages - 1);
+  fr.style.width = `${w}px`;
+  fr.style.height = `${naturalH}px`;
+  fr.style.transform = `scale(${scale})`;
+  sizer.style.width = `${Math.floor(w * scale)}px`;
+  sizer.style.height = `${Math.floor(naturalH * scale)}px`;
+  const zoomLabel = $('docZoomVal');
+  if (zoomLabel) zoomLabel.textContent = `${Math.round(scale * 100)}%`;
+}
+
 function renderDocs() {
   if (_renderRAF) cancelAnimationFrame(_renderRAF);
   _renderRAF = requestAnimationFrame(() => { _renderRAF = null; _doRenderDocs(); });
@@ -1104,44 +1326,137 @@ function _doRenderDocs() {
   }
   [...tabs.children].forEach((b) => b.classList.toggle('on', b.dataset.doc === activeDoc));
   const doc = DOC_LIST.find((d) => d.id === activeDoc);
-  const rendered = renderDoc(activeDoc, state);
-  const pages = rendered.bodies.length;
+  const sizer = $('previewSizer');
   const fr = $('preview');
-  if (!pages) {
+  if (isBlankInitialState()) {
     $('emptyDoc').classList.remove('hidden');
-    fr.classList.add('hidden');
+    if (sizer) sizer.classList.add('hidden');
+    $('docHint').textContent = '拖入票据即可预览';
     return;
   }
-  fr.classList.remove('hidden');
+  const rendered = renderDoc(activeDoc, state);
+  const pages = rendered.bodies.length;
+  if (!pages) {
+    $('emptyDoc').classList.remove('hidden');
+    if (sizer) sizer.classList.add('hidden');
+    return;
+  }
+  if (sizer) sizer.classList.remove('hidden');
   $('emptyDoc').classList.add('hidden');
   const [w, h] = PAPER[doc.orientation];
   const land = doc.orientation === 'landscape';
   const [pad, padX] = doc.pad || (land ? [32, 32] : [36, 40]);
-  const availW = Math.max(320, $('previewWrap').clientWidth - 24);
-  const scale = Math.min(1, availW / w);
   const gap = 22;
-  fr.style.width = `${w}px`;
-  fr.style.height = `${h * pages + gap * (pages - 1)}px`;
-  fr.style.transformOrigin = '0 0';
-  fr.style.transform = `scale(${scale})`;
-  fr.style.left = `${Math.max(12, Math.floor(($('previewWrap').clientWidth - w * scale) / 2))}px`;
-  fr.style.top = '12px';
+  lastDocMeta = { w, h, pages, gap };
+  applyDocZoom();
   const html = toHtml(rendered).replace(
     '</head>',
-    `<style>body{margin:0;background:#e3e8ef;display:flex;flex-direction:column;gap:${gap}px;padding:0}.doc{width:${w}px;min-height:${h}px;background:#fff;box-shadow:0 2px 10px rgba(15,23,42,.16);padding:${pad}px ${padX}px}</style></head>`
+    `<style>html,body{margin:0;padding:0;overflow:hidden;background:#e3e8ef}body{display:flex;flex-direction:column;gap:${gap}px}.doc{width:${w}px;min-height:${h}px;background:#fff;box-shadow:0 2px 10px rgba(15,23,42,.16);padding:${pad}px ${padX}px}</style></head>`
   );
   fr.srcdoc = html;
   $('docHint').textContent = `${pages} 页 · A4${land ? '横' : '纵'}`;
 }
 
-// ---------------- 打印与导出（含强阻断校验 + 单文件夹批量导出） ----------------
+// ---------------- 46号文差旅住宿标准速查与页码溯源弹窗 ----------------
+function openStdLookup({ query = '', checkIn = '', checkOut = '', level = '' } = {}) {
+  const overlay = $('stdOverlay');
+  if (!overlay) return;
+  $('stdSearch').value = query;
+  $('stdCheckIn').value = checkIn;
+  $('stdCheckOut').value = checkOut;
+  $('stdLevel').value = normalizeLevelTier(level || calc?.primaryLevel || state.level || 'county');
+  overlay.classList.remove('hidden');
+  renderStdResults();
+  setTimeout(() => $('stdSearch').focus(), 40);
+}
+
+function renderStdResults() {
+  const box = $('stdResults');
+  if (!box) return;
+  const q = $('stdSearch').value.trim();
+  const checkIn = $('stdCheckIn').value;
+  const checkOut = $('stdCheckOut').value;
+  const level = $('stdLevel').value || 'county';
+  const levelIdx = { provincial: 0, prefecture: 1, county: 2 }[level] ?? 2;
+  const lvName = { provincial: '省级（部级）', prefecture: '州级（厅局级）', county: '县级及以下（其他人员）' }[level];
+  const rows = searchLodgingStandards(q, { checkIn, checkOut, level });
+
+  if (!rows.length) {
+    box.innerHTML = `<div class="empty">未找到与「${esc(q)}」匹配的 46 号文地区条目。<br>可尝试输入省份、地级市或常见机场名（如：海口、三亚、洛阳、咸阳机场、克州、海拉尔）。</div>`;
+    return;
+  }
+
+  const isKailiQuery = /凯里|大十字|洗马河|城西|西门|湾溪|白果井|开怀|鸭塘|白午|三棵树|高新区|下司/.test(q);
+  const kailiBanner = isKailiQuery
+    ? `<div class="std-kaili-warn"><b>学院本地例外规则（46号文第二十七条 · 原PDF第8页）：</b>驻凯里市区单位工作人员在凯里市区（大十字、洗马河、城西、西门、湾溪、白果井、开怀、鸭塘、白午等 9 个街道）执行公务<b>不报销差旅费及住宿费</b>；到三棵树镇、黔东南高新区、下司镇执行公务仅凭据报销交通费。</div>`
+    : '';
+
+  box.innerHTML = kailiBanner + rows.slice(0, 40).map((r, idx) => {
+    const a = r.active;
+    const bd = r.breakdown;
+    const isCross = Boolean(bd?.isCrossSeason);
+    const aliasHtml = r.matchedAlias ? `<span class="std-alias-tag">匹配：${esc(r.matchedAlias)}</span>` : '';
+    const badgeHtml = !checkIn
+      ? (r.peak ? `<span class="std-badge peak">有旺季上浮：${esc(r.peak.label)}</span>` : '<span class="std-badge off">全年统一标准</span>')
+      : isCross
+        ? `<span class="std-badge cross">跨淡旺季（逐晚拆算）</span>`
+        : a.isPeak
+          ? `<span class="std-badge peak">旺季上浮（${esc(r.peak.label)}）</span>`
+          : `<span class="std-badge off">${r.peak ? '平季标准' : '全年统一标准'}</span>`;
+    const activeRateHtml = isCross
+      ? `<span class="std-rate-big">${esc(bd.segments.map((s) => s.unitSum).join(' / '))} <small>元/人·天（分月）</small></span>`
+      : `<span class="std-rate-big">${a.rate} <small>元/人·天 · ${esc(lvName)}</small></span>`;
+    const peakRowHtml = r.peak
+      ? `<tr class="peak-row"><td>旺季（${esc(r.peak.label)}）</td><td>${r.peak.std[0]}</td><td>${r.peak.std[1]}</td><td>${r.peak.std[2]}</td></tr>`
+      : '';
+    const calcHtml = bd && checkIn
+      ? `<div class="std-calc-bar"><b>${esc(checkIn)}${checkOut && checkOut > checkIn ? ` 至 ${esc(checkOut)}（共 ${r.stayDates.length} 晚）` : '（单晚参考）'}：</b>${esc(bd.formulaText)}</div>`
+      : '';
+    const noteHtml = r.note ? `<div class="small" style="color:#92400e">说明：${esc(r.note)}</div>` : '';
+
+    return `<div class="std-card ${q && idx === 0 ? 'is-hit' : ''}">
+      <div class="std-card-top">
+        <span class="std-card-title">${esc(r.province)} · ${esc(r.name)}${aliasHtml}</span>
+        <div class="std-badges">${badgeHtml}${activeRateHtml}</div>
+      </div>
+      <table class="std-tbl">
+        <thead><tr><th>执行时段</th><th>省级 / 部级</th><th>州级 / 厅（局）级</th><th>县级及以下 / 其他人员</th></tr></thead>
+        <tbody>
+          <tr><td>${r.peak ? '平季（其余时段）' : '全年统一'}</td><td style="${levelIdx === 0 ? 'font-weight:700;color:var(--primary)' : ''}">${r.std[0]}</td><td style="${levelIdx === 1 ? 'font-weight:700;color:var(--primary)' : ''}">${r.std[1]}</td><td style="${levelIdx === 2 ? 'font-weight:700;color:var(--primary)' : ''}">${r.std[2]}</td></tr>
+          ${peakRowHtml}
+        </tbody>
+      </table>
+      ${calcHtml}
+      ${noteHtml}
+      <div class="std-src"><b>权威依据：</b>《黔东南州州级党政机关差旅费管理办法》（${esc(LODGING_SOURCE_DOC)}）<b>${esc(r.sourcePage)}</b> · ${esc(r.sourceTable)}（原表条目：${esc(r.entryName)}）</div>
+    </div>`;
+  }).join('') + (rows.length > 40 ? `<div class="small center" style="padding:4px">共匹配 ${rows.length} 条，已显示前 40 条，请输入更具体的城市名缩小范围。</div>` : '');
+}
+
+// ---------------- 打印与导出（含强阻断校验 + 单据张数核对确认 + 单文件夹批量导出） ----------------
 function ensureCanExport() {
-  if (calc && calc.canExport) return true;
-  activeTab = 'warnings';
-  renderTab();
-  const reasons = (calc?.blockingErrors || []).map((e, i) => `${i + 1}. ${e.msg}`).join('\n');
-  alert(`当前报销单存在关键问题，暂无法打印或导出：\n\n${reasons}\n\n请按提示补全后再出单。`);
-  return false;
+  validationTriggered = true;
+  updateRequiredFieldHighlights();
+  if (!calc || !calc.canExport) {
+    const overClassLeg = state.legs.find((l) => calc?.legClaims?.[l.id]?.needsApprove);
+    const reasons = (calc?.blockingErrors || []).map((e, i) => `${i + 1}. ${e.msg}`).join('\n');
+    alert(`当前报销单存在关键问题，暂无法打印或导出：\n\n${reasons}\n\n请按提示补全后再出单。`);
+    if (overClassLeg && calc?.blockingErrors?.length === 1) {
+      focusOverClassInput(overClassLeg.id);
+    } else {
+      activeTab = 'warnings';
+      renderTab();
+    }
+    return false;
+  }
+  // P1-6：手动修改单据张数与系统识别数不一致时，导出前做一次轻确认
+  if (state.invoiceCountOverride !== '' && state.invoiceCountOverride != null && Number(state.invoiceCountOverride) !== calc.autoInvoiceCount) {
+    if (!confirm(`系统识别到 ${calc.autoInvoiceCount} 张有效票据，当前手动填写单据张数为 ${calc.invoiceCount} 张。\n\n确定按 ${calc.invoiceCount} 张打印/导出吗？`)) {
+      $('fInvoiceCount')?.focus();
+      return false;
+    }
+  }
+  return true;
 }
 
 function fileBase(name) {
@@ -1318,7 +1633,7 @@ function loadDemo() {
   const s = DEFAULT_STATE();
   Object.assign(s, {
     travelers: '张明',
-    level: 'county',
+    level: 'lecturer',
     department: '教务处',
     purpose: '参加贵州省职业教育教学改革专题培训',
     basisDoc: '关于举办全省职业教育教学改革专题培训班的通知',
@@ -1366,22 +1681,43 @@ async function clearAllLocalData() {
   setStatus('已清空本机所有草稿、历史记录与常用信息');
 }
 
-function resetAll() {
-  if ((state.files.length || state.legs.length || state.lodging.length || state.misc.length) && !confirm('确定新建空白报销单并清空当前未保存的数据吗？')) {
-    return;
-  }
+function performReset({ keepProfile = false } = {}) {
   pushUndo();
-  const p = { travelers: state.travelers, level: state.level, department: state.department, filler: state.filler };
+  const p = keepProfile
+    ? { travelers: state.travelers, level: state.level, department: state.department, filler: state.filler }
+    : {};
   state = DEFAULT_STATE();
   Object.assign(state, p);
   manualFields = new Set();
+  touchedRequiredFields = new Set();
+  validationTriggered = false;
+  docZoomMode = 'fit';
   if (window.desk?.clearDraftFiles) window.desk.clearDraftFiles().catch(() => {});
+  $('resetOverlay')?.classList.add('hidden');
   closeViewer();
   showImportNotice([]);
   syncForm();
   renderFiles();
   recompute();
-  setStatus('已新建空白报销单');
+  setStatus(keepProfile ? '已新建空白报销单（已保留常用出差人信息）' : '已新建空白报销单（全部信息已清空）');
+}
+
+function resetAll(skipConfirm = false) {
+  const hasAny =
+    state.files.length ||
+    state.legs.length ||
+    state.lodging.length ||
+    state.misc.length ||
+    String(state.travelers || '').trim() ||
+    String(state.purpose || '').trim() ||
+    String(state.destination || '').trim();
+  if (skipConfirm || !hasAny) {
+    performReset({ keepProfile: false });
+    return;
+  }
+  const chk = $('chkKeepProfile');
+  if (chk) chk.checked = false; // 默认不残留上单姓名（P1-5）
+  $('resetOverlay')?.classList.remove('hidden');
 }
 
 // ---------------- 初始化与全局事件 ----------------
@@ -1417,6 +1753,13 @@ async function init() {
           }
         }
         setStatus('已自动恢复上次未完成的报销草稿');
+        const restoredFiles = (state.files || []).filter((f) => !f.ignored && !f.duplicateOf).length;
+        showToast(
+          `已恢复上次未完成的草稿${restoredFiles ? `（含 ${restoredFiles} 个票据/文件）` : ''}`,
+          '清空草稿',
+          () => performReset({ keepProfile: false }),
+          6500
+        );
       }
     }
   }
@@ -1450,7 +1793,25 @@ async function init() {
   };
 
   $('btnOpen').onclick = openFilesDialog;
+  if ($('btnOnboardOpen')) $('btnOnboardOpen').onclick = openFilesDialog;
+  if ($('btnOnboardDemo')) $('btnOnboardDemo').onclick = loadDemo;
   $('btnCancelImport').onclick = () => { if (importAbortController) importAbortController.abort(); };
+  if ($('btnCancelReset')) $('btnCancelReset').onclick = () => $('resetOverlay')?.classList.add('hidden');
+  if ($('btnCancelResetX')) $('btnCancelResetX').onclick = () => $('resetOverlay')?.classList.add('hidden');
+  if ($('resetOverlay')) $('resetOverlay').onclick = (e) => { if (e.target === $('resetOverlay')) $('resetOverlay').classList.add('hidden'); };
+  if ($('btnConfirmReset')) $('btnConfirmReset').onclick = () => performReset({ keepProfile: Boolean($('chkKeepProfile')?.checked) });
+  $('btnStdLookup').onclick = () => openStdLookup({
+    query: state.lodging[0]?.city || state.destination || '',
+    checkIn: state.lodging[0]?.checkIn || state.start || '',
+    checkOut: state.lodging[0]?.checkOut || state.end || '',
+    level: calc?.primaryLevel || state.level || 'county',
+  });
+  $('btnCloseStd').onclick = () => $('stdOverlay').classList.add('hidden');
+  $('stdOverlay').onclick = (e) => { if (e.target === $('stdOverlay')) $('stdOverlay').classList.add('hidden'); };
+  ['stdSearch', 'stdCheckIn', 'stdCheckOut', 'stdLevel'].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener(el.tagName === 'SELECT' || el.type === 'date' ? 'change' : 'input', renderStdResults);
+  });
   $('btnHistory').onclick = openHistoryDrawer;
   $('btnClearAllData').onclick = clearAllLocalData;
   $('btnCloseHistory').onclick = () => $('historyOverlay').classList.add('hidden');
@@ -1469,12 +1830,26 @@ async function init() {
     if (b) { activeDoc = b.dataset.doc; renderDocs(); }
   };
 
+  $('btnDocZoomOut').onclick = () => {
+    docZoomMode = 'manual';
+    docZoomScale = Math.max(0.3, Math.round((docZoomScale - 0.1) * 10) / 10);
+    applyDocZoom();
+  };
+  $('btnDocZoomIn').onclick = () => {
+    docZoomMode = 'manual';
+    docZoomScale = Math.min(2.2, Math.round((docZoomScale + 0.1) * 10) / 10);
+    applyDocZoom();
+  };
+  $('btnDocZoomFit').onclick = () => {
+    docZoomMode = 'fit';
+    applyDocZoom();
+  };
   $('btnPrintDoc').onclick = () => printDocs([activeDoc]);
   $('btnExportDoc').onclick = () => exportSingleDoc(activeDoc);
   $('btnOpenDoc').onclick = () => {
     if (!ensureCanExport()) return;
     const doc = DOC_LIST.find((d) => d.id === activeDoc);
-    window.desk?.preview(toHtml(renderDoc(activeDoc, state)), doc.orientation, doc.name);
+    window.desk?.preview(toHtml(renderDoc(activeDoc, state)), doc.orientation, doc.name, `${fileBase(doc.name)}.pdf`);
   };
   $('btnPrintAll').onclick = () => printDocs(getExportableDocs(false).map((d) => d.id));
   $('btnExportAll').onclick = exportAllDocs;
@@ -1521,7 +1896,9 @@ async function init() {
 
   new ResizeObserver(() => {
     clearTimeout(window.__rzTO);
-    window.__rzTO = setTimeout(() => { if (!activeViewerFileId) renderDocs(); }, 100);
+    window.__rzTO = setTimeout(() => {
+      if (!activeViewerFileId) applyDocZoom();
+    }, 80);
   }).observe($('previewWrap'));
 
   recompute();

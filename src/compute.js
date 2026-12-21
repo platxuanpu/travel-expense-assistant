@@ -4,8 +4,219 @@
 //       多城分段住宿限额与日历区间去重封顶(P0-04)、多职级合单与乘车人绑定、
 //       强弱去重提示(D-03)、提交日期口径两年有效期校验、清单严格平账
 // ============================================================
-import { MEAL, TRANSIT, RULES, TRANSPORT_LEVEL, locate, levelLabel, isWestThree, extractCleanCity } from './rules.js';
-import { daysBetween, nightsBetween, fmtDate } from './parse.js';
+import {
+  MEAL,
+  TRANSIT,
+  RULES,
+  TRANSPORT_LEVEL,
+  locate,
+  levelLabel,
+  normalizeLevelTier,
+  isWestThree,
+  extractCleanCity,
+  getLodgingStandardForDate,
+  summarizeLodgingForDates,
+} from './rules.js';
+import { daysBetween, nightsBetween, addDays, fmtDate } from './parse.js';
+
+const BAD_PASSENGER_RE = /(?:姓名|旅客|乘车人|乘机人|电子|有效|身份|证件|发票|购买方|销售方|承运人|签注|客票|航班|经济舱|公务舱|商务舱|二等座|一等座|未知|^无$)/;
+
+/**
+ * 从交通行程与已解析票据中提取去重后的规范中文姓名列表（过滤脱敏星号、数字及误抓表头词，修复 P0-2）
+ */
+export function extractAutoTravelers(legs = [], files = []) {
+  const out = [];
+  const tryAdd = (raw) => {
+    const s = String(raw || '').replace(/\s+/g, '').trim();
+    if (!s || /[*＊\dA-Za-z]/.test(s)) return;
+    if (!/^[\u4e00-\u9fa5·]{2,6}$/.test(s)) return;
+    if (BAD_PASSENGER_RE.test(s)) return;
+    if (!out.includes(s)) out.push(s);
+  };
+  for (const l of legs || []) if (l?.passenger) tryAdd(l.passenger);
+  for (const f of files || []) {
+    if (!f || f.ignored || f.duplicateOf || f.status === 'error') continue;
+    if (['train', 'plane', 'ship'].includes(f.kind) && f.data?.passenger) tryAdd(f.data.passenger);
+  }
+  return out;
+}
+
+const GENERIC_OTA_NAME_RE = /^(?:携程|同程|美团|飞猪|艺龙|去哪儿|途牛|马蜂窝|商旅|旅游|代订|平台|住宿|酒店|宾馆|旅馆|民宿|饭店)$/;
+
+function normalizeHotelCore(raw) {
+  return String(raw || '')
+    .replace(/\s+/g, '')
+    .replace(/[()（）·\-_.,，。]/g, '')
+    .replace(/(?:股份)?有限(?:责任)?公司.*$/, '')
+    .replace(/(?:酒店管理|管理|餐饮|旅游|服务|商务|文化)?(?:分公司|分店|门店|营业部)?$/, '')
+    .replace(/(?:国际)?(?:大酒店|酒店|宾馆|旅馆|大饭店|饭店|民宿|客栈|度假村|招待所|公寓|旅社|山庄)$/, '')
+    .trim();
+}
+
+function isHotelNameMatched(a, b) {
+  const s1 = String(a || '').replace(/\s+/g, '');
+  const s2 = String(b || '').replace(/\s+/g, '');
+  if (!s1 || !s2) return false;
+  const c1 = normalizeHotelCore(s1);
+  const c2 = normalizeHotelCore(s2);
+  if (!c1 || !c2 || c1.length < 2 || c2.length < 2) return false;
+  if (GENERIC_OTA_NAME_RE.test(c1) || GENERIC_OTA_NAME_RE.test(c2)) return false;
+  if (c1 === c2 || c1.includes(c2) || c2.includes(c1)) return true;
+  // 剥离前导省/市名再比对核心字号（如 "成都锦江星耀" vs "锦江星耀"）
+  const stripCity = (s) => s.replace(/^[\u4e00-\u9fa5]{2,3}(?:省|市|州)/, '');
+  const k1 = stripCity(c1), k2 = stripCity(c2);
+  if (k1.length >= 2 && k2.length >= 2 && !GENERIC_OTA_NAME_RE.test(k1) && !GENERIC_OTA_NAME_RE.test(k2)) {
+    return k1 === k2 || k1.includes(k2) || k2.includes(k1);
+  }
+  return false;
+}
+
+function folioStayNightDates(checkIn, checkOut, nights) {
+  if (!checkIn || !/^\d{4}-\d{2}-\d{2}/.test(checkIn)) return [];
+  const start = checkIn.slice(0, 10);
+  let count = 0;
+  if (checkOut && /^\d{4}-\d{2}-\d{2}/.test(checkOut)) {
+    count = nightsBetween(start, checkOut.slice(0, 10));
+  }
+  if (!(count > 0)) count = Math.max(0, Number(nights) || 0);
+  const out = [];
+  let cur = start;
+  for (let i = 0; i < Math.min(count, 60); i++) {
+    out.push(cur);
+    cur = addDays(cur, 1);
+  }
+  return out;
+}
+
+/**
+ * 酒店账单/水单（lodging-folio）与无入离店日期的住宿税票严格配对互补（1 对 1 绑定 + 严禁无条件广播 + 防日期重叠）
+ */
+export function syncFolioDatesToLodging(lodgingList = [], files = []) {
+  const folios = (files || []).filter(
+    (f) => f && !f.ignored && !f.duplicateOf && f.status !== 'error' && f.kind === 'lodging-folio' && f.data && (f.data.checkIn || f.data.checkOut || f.data.nights)
+  );
+  if (!folios.length || !(lodgingList || []).length) return false;
+
+  // 先登记已有明确入住日期的住宿票占用区间，避免回填引发重叠冲突
+  const occupiedNights = new Set();
+  for (const l of lodgingList) {
+    if (!l || !l.checkIn) continue;
+    for (const d of folioStayNightDates(l.checkIn, l.checkOut, l.nights)) {
+      occupiedNights.add(d);
+    }
+  }
+
+  // 构建所有满足严格门槛（①订单号一致 ②金额差 ≤ max(5元, 3%) ③酒店核心名匹配）的候选对并按吻合度排序
+  const candidates = [];
+  for (let li = 0; li < lodgingList.length; li++) {
+    const l = lodgingList[li];
+    if (!l || (l.checkIn && l.checkOut && Number(l.nights) > 0)) continue;
+    const lAmt = Number(l.amount) || 0;
+    const lOrder = String(l.orderNo || '').trim().toUpperCase();
+    for (let fi = 0; fi < folios.length; fi++) {
+      const f = folios[fi];
+      const fd = f.data || {};
+      const fAmt = Number(fd.amount) || 0;
+      const fOrder = String(fd.orderNo || '').trim().toUpperCase();
+
+      const orderMatch = Boolean(lOrder && fOrder && lOrder === fOrder);
+      const amtDiff = lAmt > 0 && fAmt > 0 ? Math.abs(fAmt - lAmt) : Infinity;
+      const amtTol = lAmt > 0 ? Math.max(5, lAmt * 0.03) : 0;
+      const amtMatch = Boolean(lAmt > 0 && fAmt > 0 && amtDiff <= amtTol);
+      const hotelMatch = isHotelNameMatched(l.hotel, fd.hotel);
+
+      if (!orderMatch && !amtMatch && !hotelMatch) continue;
+
+      let score = 0;
+      if (orderMatch) score += 1000;
+      if (amtMatch) score += 300 - Math.min(100, (amtDiff / Math.max(1, amtTol)) * 100);
+      if (hotelMatch) score += 200;
+      candidates.push({ li, fi, score });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+
+  const usedFolios = new Set();
+  const usedLodgings = new Set();
+  let changed = false;
+
+  for (const { li, fi } of candidates) {
+    if (usedLodgings.has(li) || usedFolios.has(fi)) continue;
+    const l = lodgingList[li];
+    const f = folios[fi];
+    const fd = f.data || {};
+    const candDates = folioStayNightDates(fd.checkIn, fd.checkOut, fd.nights);
+    // 防重叠：若该账单日期区间与已有其他住宿票冲突，放弃回填
+    if (candDates.length && candDates.some((d) => occupiedNights.has(d))) continue;
+
+    let itemChanged = false;
+    if (!l.checkIn && fd.checkIn) { l.checkIn = fd.checkIn; itemChanged = true; }
+    if (!l.checkOut && fd.checkOut) { l.checkOut = fd.checkOut; itemChanged = true; }
+    if (!(Number(l.nights) > 0)) {
+      const n = (l.checkIn && l.checkOut ? nightsBetween(l.checkIn, l.checkOut) : 0) || fd.nights || 0;
+      if (n > 0) { l.nights = n; itemChanged = true; }
+    }
+    if (!l.city && fd.cities?.length) { l.city = fd.cities[0]; itemChanged = true; }
+    if (itemChanged) {
+      l._datesFromFolio = f.name || '酒店附单';
+      usedFolios.add(fi);
+      usedLodgings.add(li);
+      for (const d of candDates) occupiedNights.add(d);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/**
+ * 推断行程起止日期（修复 P0-4：绝不允许无入住日期的开票日 invoiceDate 强压成 start === end = 0 晚）
+ */
+export function inferAutoTripDates(legs = [], lodging = [], files = []) {
+  const strongDates = [];
+  for (const l of legs || []) if (l?.date) strongDates.push(l.date);
+  for (const l of lodging || []) {
+    if (l?.checkIn) strongDates.push(l.checkIn);
+    if (l?.checkOut) strongDates.push(l.checkOut);
+  }
+  for (const f of files || []) {
+    if (f && !f.ignored && !f.duplicateOf && f.kind === 'lodging-folio' && f.data) {
+      if (f.data.checkIn) strongDates.push(f.data.checkIn);
+      if (f.data.checkOut) strongDates.push(f.data.checkOut);
+    }
+  }
+
+  if (strongDates.length) {
+    const sorted = [...strongDates].sort();
+    let bestCluster = [sorted[0]];
+    for (let i = 0; i < sorted.length; i++) {
+      const cluster = [];
+      for (let j = i; j < sorted.length; j++) {
+        if (daysBetween(sorted[i], sorted[j]) <= 25) cluster.push(sorted[j]);
+      }
+      if (cluster.length > bestCluster.length || (cluster.length === bestCluster.length && cluster[cluster.length - 1] > bestCluster[bestCluster.length - 1])) {
+        bestCluster = cluster;
+      }
+    }
+    return { start: bestCluster[0], end: bestCluster[bestCluster.length - 1] };
+  }
+
+  // 次优先：出差通知中的会议起止日
+  const doc = (files || []).find((f) => f && f.kind === 'doc' && !f.ignored && !f.duplicateOf && f.data?.start);
+  if (doc) {
+    return { start: doc.data.start, end: doc.data.end || doc.data.start };
+  }
+
+  // 弱参考：仅在住宿发票明确具备晚数（nights >= 1）和开票日时按 [invoiceDate - nights, invoiceDate] 推算；
+  // 绝不把缺失入住日和晚数的开票日强压成 start === end（0晚）！
+  const withNights = (lodging || []).find((l) => l && l.invoiceDate && Number(l.nights) >= 1);
+  if (withNights) {
+    const n = Math.min(30, Math.max(1, Number(withNights.nights)));
+    return { start: addDays(withNights.invoiceDate, -n), end: withNights.invoiceDate };
+  }
+
+  return { start: '', end: '' };
+}
 
 // ---------- 整数分（cents）货币运算工具（彻底杜绝 IEEE-754 浮点误差） ----------
 export function toCents(v) {
@@ -130,7 +341,7 @@ export function tripDays(state) {
 }
 
 export function levelIndex(level) {
-  return { provincial: 0, prefecture: 1, county: 2 }[level] ?? 2;
+  return { provincial: 0, prefecture: 1, county: 2 }[normalizeLevelTier(level)] ?? 2;
 }
 
 /**
@@ -140,7 +351,7 @@ export function isLegOverClass(leg, level = 'county') {
   if (!leg) return false;
   const cls = (leg.seatClass || '').trim();
   if (!cls) return false;
-  const allowedRank = TRANSPORT_LEVEL.levelRank[level] ?? 3;
+  const allowedRank = TRANSPORT_LEVEL.levelRank[normalizeLevelTier(level)] ?? 3;
   if (leg.mode === 'train') {
     const rank = TRANSPORT_LEVEL.trainClassRank[cls];
     return Boolean(rank && rank < allowedRank);
@@ -163,7 +374,7 @@ export const MODE_LABEL = {
 };
 
 export function compute(state) {
-  const defaultLevel = state.level || 'county';
+  const defaultLevel = normalizeLevelTier(state.level || 'county');
   const travelerObjs = parseTravelers(combinedTravelersText(state), defaultLevel);
   const travelers = travelerObjs.map((t) => t.name);
   const effectiveTravelers = travelerObjs.length ? travelerObjs : [{ name: '', level: defaultLevel }];
@@ -218,9 +429,10 @@ export function compute(state) {
   for (const l of legs) {
     const rawFareCents = Math.max(0, toCents(l.amount));
     const feeCents = Math.max(0, toCents(l.fee));
-    const matchedTraveler = !l.travelerLevel && l.passenger ? matchTravelerByPassenger(l.passenger, effectiveTravelers) : null;
-    const explicitOrMatched = Boolean(l.travelerLevel || matchedTraveler);
-    const checkLevel = l.travelerLevel || (matchedTraveler ? matchedTraveler.level : (hasMixedLevels ? highestLevel : primaryLevel));
+    const explicitLevel = l.travelerLevel ? normalizeLevelTier(l.travelerLevel) : '';
+    const matchedTraveler = !explicitLevel && l.passenger ? matchTravelerByPassenger(l.passenger, effectiveTravelers) : null;
+    const explicitOrMatched = Boolean(explicitLevel || matchedTraveler);
+    const checkLevel = explicitLevel || (matchedTraveler ? matchedTraveler.level : (hasMixedLevels ? highestLevel : primaryLevel));
     const overClass = isLegOverClass(l, checkLevel);
     const ambiguousMixedClass = hasMixedLevels && !explicitOrMatched && !overClass && isLegOverClass(l, lowestLevel);
     const hasApproved = l.approvedAmount !== '' && l.approvedAmount !== null && l.approvedAmount !== undefined && Number.isFinite(Number(l.approvedAmount));
@@ -269,34 +481,70 @@ export function compute(state) {
   const transport = fromCents(transportCents);
   const legSelfPaySum = fromCents(legSelfPaySumCents);
 
-  // ---------- 住宿费核算（P0-04 日历区间去重封顶 + D-05 多城分段限额 & 多职级合单） ----------
+  // ---------- 住宿费核算（46号文逐晚淡/旺季精准匹配 + 页码溯源 + P0-04 日历去重封顶 + D-05 多城多职级） ----------
   const lodging = (state.lodging || []).filter((l) => l && (Number(l.amount) || 0) > 0);
   const lodgingTotalCents = sumCents(lodging.map((l) => Math.max(0, toCents(l.amount))));
   const lodgingTotal = fromCents(lodgingTotalCents);
   const tripNights = days > 0 ? days - 1 : 0;
-  const isSiesta = days === 1 && lodgingTotalCents > 0;
+  // 仅真正“当天往返且住宿未标注多晚/过夜区间”时才按午休房半价封顶，严防误斩正常过夜住宿！
+  const hasExplicitOvernightStay = lodging.some((l) => Number(l.nights) >= 2 || (l.checkIn && l.checkOut && nightsBetween(l.checkIn, l.checkOut) >= 1));
+  const isSiesta = days === 1 && lodgingTotalCents > 0 && !hasExplicitOvernightStay;
+  const travelerLevelIdxs = effectiveTravelers.map((t) => levelIndex(t.level));
 
-  // 计算指定地区下所有出差人的合计日住宿限额（整数分，支持不同职级合单）
-  const nightlySumCentsFor = (locationObj) => {
+  // 计算指定地区在某具体入住日期下所有出差人的合计日住宿限额（整数分；绝不使用开票日期！）
+  const nightlySumCentsFor = (locationObj, isoDate = '') => {
     if (!locationObj || !locationObj.lodging) return null;
-    return effectiveTravelers.reduce((sum, t) => sum + toCents(locationObj.lodging[levelIndex(t.level)]), 0);
+    const validIso = isoDate && /^\d{4}-\d{2}-\d{2}/.test(isoDate) ? isoDate.slice(0, 10) : '';
+    return effectiveTravelers.reduce((sum, t) => {
+      const stdInfo = getLodgingStandardForDate(locationObj, levelIndex(t.level), validIso);
+      return sum + toCents(stdInfo ? stdInfo.rate : 0);
+    }, 0);
+  };
+
+  const makeConsecutiveDates = (startIso, count) => {
+    const out = [];
+    if (!startIso || !/^\d{4}-\d{2}-\d{2}/.test(startIso) || count <= 0) {
+      return new Array(Math.max(0, count)).fill('');
+    }
+    let cur = startIso.slice(0, 10);
+    for (let i = 0; i < count; i++) {
+      out.push(cur);
+      cur = isoAddLocal(cur, 1);
+    }
+    return out;
   };
 
   let missingLodgingNights = 0;
   let missingLodgingDatesForGroup = false;
+  let missingLodgingCheckInForSeason = false;
+  const knownExplicitNightsSum = lodging.reduce((s, l) => s + (Number(l.nights) > 0 ? Number(l.nights) : 0), 0);
+  const rawMissingNightsCount = lodging.filter((l) => !(Number(l.nights) > 0)).length;
+  const uniqueRemainingGapNights =
+    rawMissingNightsCount === 1 && n === 1 && tripNights > 0 && tripNights > knownExplicitNightsSum
+      ? tripNights - knownExplicitNightsSum
+      : 0;
+  let estimatedGapUsedNights = 0;
+
   const lodgingMeta = lodging.map((l, idx) => {
     const ln = Number(l.nights);
     let itemNights;
+    let nightsMissing = false;
     if (ln > 0) {
       itemNights = ln;
     } else {
       missingLodgingNights += 1;
-      itemNights = lodging.length === 1 && tripNights > 0 ? tripNights : 1;
+      nightsMissing = true;
+      if (uniqueRemainingGapNights > 0) {
+        itemNights = uniqueRemainingGapNights;
+        estimatedGapUsedNights = uniqueRemainingGapNights;
+      } else {
+        itemNights = lodging.length === 1 && tripNights > 0 ? tripNights : 1;
+      }
     }
-    const itemLoc = l.city ? locate(l.city) : loc;
+    const itemLoc = l.city ? locate(l.city) : (l.hotel ? locate(l.hotel) : loc);
     const resolvedLoc = itemLoc && itemLoc.lodging ? itemLoc : loc;
-    const nightlySumCents = nightlySumCentsFor(resolvedLoc);
     const hasCheckIn = Boolean(l.checkIn && /^\d{4}-\d{2}-\d{2}/.test(l.checkIn));
+    if (!hasCheckIn && resolvedLoc?.peak) missingLodgingCheckInForSeason = true;
     const span = itemCalendarSpan(l, itemNights, tripNights);
     const dateSet = new Set();
     if (hasCheckIn) {
@@ -306,11 +554,14 @@ export function compute(state) {
         cur = isoAddLocal(cur, 1);
       }
     }
+    const refDate = hasCheckIn ? l.checkIn.slice(0, 10) : (state.start || '');
+    const nightlySumCents = nightlySumCentsFor(resolvedLoc, refDate);
     return {
       idx,
       item: l,
       amtCents: Math.max(0, toCents(l.amount)),
       nights: itemNights,
+      nightsMissing,
       span,
       hasCheckIn,
       dateSet,
@@ -322,32 +573,33 @@ export function compute(state) {
       limitCents: null,
       claim: 0,
       claimCents: 0,
+      breakdown: null,
     };
   });
 
-  // 统计某个住宿组（单城全集或某城分桶）的实际去重日历晚数
-  const calcBucketCalendarNights = (bucket) => {
-    if (!bucket.length) return 0;
+  // 统计某个住宿组（单城全集或某城分桶）的实际去重日历日期数组（按实际入住日期排序）
+  const calcBucketDates = (bucket) => {
+    if (!bucket.length) return [];
     const allHaveIn = bucket.every((m) => m.hasCheckIn);
     if (allHaveIn) {
       const union = new Set();
       for (const m of bucket) for (const d of m.dateSet) union.add(d);
-      const u = union.size;
-      return tripNights > 0 ? Math.min(u, tripNights) : Math.max(1, u);
+      const sorted = [...union].sort();
+      return tripNights > 0 && sorted.length > tripNights ? sorted.slice(0, tripNights) : sorted;
     }
+    let count;
     if (n > 1 && bucket.length > 1) {
       // 多人合单且有多张无入住日期发票：按最大单张晚数去重，防止人数平方级膨胀
       missingLodgingDatesForGroup = true;
       const maxN = Math.max(...bucket.map((m) => m.span));
-      return tripNights > 0 ? Math.min(maxN, tripNights) : Math.max(1, maxN);
+      count = tripNights > 0 ? Math.min(maxN, tripNights) : Math.max(1, maxN);
+    } else {
+      const sumN = bucket.reduce((a, m) => a + m.span, 0);
+      count = tripNights > 0 ? Math.min(sumN, tripNights) : Math.max(1, sumN);
     }
-    const sumN = bucket.reduce((a, m) => a + m.span, 0);
-    return tripNights > 0 ? Math.min(sumN, tripNights) : Math.max(1, sumN);
+    const anchor = bucket.find((m) => m.hasCheckIn)?.item?.checkIn || state.start || '';
+    return makeConsecutiveDates(anchor, count);
   };
-
-  const nightly = loc.lodging ? loc.lodging[levelIndex(primaryLevel)] : null;
-  const globalNightlySumCents = nightlySumCentsFor(loc);
-  const globalNightlySum = globalNightlySumCents != null ? fromCents(globalNightlySumCents) : null;
 
   // 按城市分桶（判断多城市住宿）
   const cityBuckets = new Map();
@@ -357,53 +609,74 @@ export function compute(state) {
     cityBuckets.get(m.areaKey).push(m);
   }
   const isMultiCityLodging = cityBuckets.size > 1;
+  const singleBucketLoc = cityBuckets.size === 1 ? [...cityBuckets.values()][0]?.[0]?.loc : null;
+
+  // 左侧参考单价：优先用首张住宿发票的实际入住日，否则用行程开始日（绝不用开票日期）
+  const primaryRefDate = (lodgingMeta[0]?.hasCheckIn ? lodgingMeta[0].item.checkIn.slice(0, 10) : '') || (state.start || '');
+  const primaryLodgingLoc = singleBucketLoc?.lodging ? singleBucketLoc : loc;
+  const primaryLodgingStd = getLodgingStandardForDate(primaryLodgingLoc, levelIndex(primaryLevel), primaryRefDate);
+  const nightly = primaryLodgingStd ? primaryLodgingStd.rate : null;
+  const globalNightlySumCents = nightlySumCentsFor(primaryLodgingLoc, primaryRefDate);
+  const globalNightlySum = globalNightlySumCents != null ? fromCents(globalNightlySumCents) : null;
 
   let lodgingLimitCents = null;
   let lodgingClaimCents = scope === 'kailiCity' ? 0 : lodgingTotalCents;
   let effectiveNights = tripNights;
   const lodgingClaimsCents = new Array(lodging.length).fill(0);
+  const lodgingBreakdownParts = [];
+  let lodgingHasPeak = false;
+  let lodgingCrossSeason = false;
+  let lodgingSourcePage = primaryLodgingLoc?.sourcePage || '';
+  let lodgingPdfPage = primaryLodgingLoc?.pdfPage ?? null;
+  let lodgingEntryName = primaryLodgingLoc?.entryName || primaryLodgingLoc?.areaName || '';
 
   if (scope === 'kailiCity') {
     lodgingLimitCents = 0;
     lodgingClaimCents = 0;
   } else if (isMultiCityLodging) {
-    // 多城市住宿：先按城市分桶做日历区间去重；若总晚数超过出差实际日历晚数，按日历日期去重封顶
+    // 多城市住宿：按城市分桶 + 逐晚实际日期去重 + 跨城重叠日期仅计 1 次
     const bucketEntries = [];
     for (const [areaKey, bucket] of cityBuckets.entries()) {
-      const bNights = calcBucketCalendarNights(bucket);
-      bucketEntries.push({ areaKey, bucket, nights: bNights, nightlySumCents: bucket[0].nightlySumCents });
+      const bDates = calcBucketDates(bucket);
+      bucketEntries.push({
+        areaKey,
+        bucket,
+        loc: bucket[0].loc,
+        dates: bDates,
+        nights: bDates.length,
+        nightlySumCents: bucket[0].nightlySumCents,
+      });
     }
-    // 处理未归入 cityBuckets 的异常票（若有）
     const unbucketed = lodgingMeta.filter((m) => !m.loc?.areaName);
     if (unbucketed.length) {
-      bucketEntries.push({ areaKey: '__default__', bucket: unbucketed, nights: calcBucketCalendarNights(unbucketed), nightlySumCents: null });
+      const uDates = calcBucketDates(unbucketed);
+      bucketEntries.push({ areaKey: '__default__', bucket: unbucketed, loc: null, dates: uDates, nights: uDates.length, nightlySumCents: null });
     }
 
-    // 跨城市日期重叠及总晚数封顶（防止同一晚在两个城市重复算双倍限额）
     let totalBucketNights = bucketEntries.reduce((a, b) => a + b.nights, 0);
     if (tripNights > 0 && totalBucketNights > tripNights) {
       const allCheckIns = lodgingMeta.every((m) => m.hasCheckIn);
       if (allCheckIns) {
-        // 有入住日期：每晚只计入 1 次（优先保留单晚限额较高的城市）
         const sortedBuckets = [...bucketEntries].sort((a, b) => (b.nightlySumCents || 0) - (a.nightlySumCents || 0));
         const usedDates = new Set();
         for (const be of sortedBuckets) {
           const bUnion = new Set();
           for (const m of be.bucket) for (const d of m.dateSet) bUnion.add(d);
-          let uniqueCount = 0;
-          for (const d of bUnion) {
+          const kept = [];
+          for (const d of [...bUnion].sort()) {
             if (!usedDates.has(d) && usedDates.size < tripNights) {
               usedDates.add(d);
-              uniqueCount++;
+              kept.push(d);
             }
           }
-          be.nights = uniqueCount;
+          be.dates = kept;
+          be.nights = kept.length;
         }
       } else {
-        // 无完整入住日期：从总晚数封顶到 tripNights（按剩余配额顺序核定，避免超发）
         let rem = tripNights;
         for (const be of bucketEntries) {
           const capped = Math.min(be.nights, rem);
+          be.dates = be.dates.slice(0, capped);
           be.nights = capped;
           rem -= capped;
         }
@@ -417,8 +690,25 @@ export function compute(state) {
     let allHaveLimit = true;
     for (const be of bucketEntries) {
       const bucketAmtCents = sumCents(be.bucket.map((m) => m.amtCents));
-      if (be.nightlySumCents != null) {
-        const limCents = isSiesta ? Math.floor(be.nightlySumCents / 2) : be.nightlySumCents * Math.max(0, be.nights);
+      if (be.loc?.lodging) {
+        let limCents = 0;
+        let bd = null;
+        if (isSiesta) {
+          const sDate = be.dates[0] || primaryRefDate;
+          const sUnit = nightlySumCentsFor(be.loc, sDate) || 0;
+          limCents = Math.floor(sUnit / 2);
+          bd = summarizeLodgingForDates(be.loc, travelerLevelIdxs, [sDate]);
+          lodgingBreakdownParts.push(`${be.loc.areaName}午休房（半额 ${fromCents(limCents)}元｜${be.loc.sourcePage}）`);
+        } else if (be.dates.length) {
+          bd = summarizeLodgingForDates(be.loc, travelerLevelIdxs, be.dates);
+          limCents = bd.totalCents;
+          lodgingBreakdownParts.push(`${be.loc.areaName}：${bd.citeText}`);
+        } else {
+          bd = { totalCents: 0, segments: [], formulaText: '0晚', citeText: '0晚', hasPeakNight: false, isCrossSeason: false, sourcePage: be.loc.sourcePage };
+          limCents = 0;
+        }
+        if (bd?.hasPeakNight) lodgingHasPeak = true;
+        if (bd?.isCrossSeason) lodgingCrossSeason = true;
         const clmCents = Math.min(bucketAmtCents, limCents);
         const shares = allocateCents(clmCents, be.bucket.map((m) => m.amtCents));
         be.bucket.forEach((m, i) => {
@@ -426,6 +716,7 @@ export function compute(state) {
           m.limit = fromCents(limCents);
           m.claimCents = shares[i];
           m.claim = fromCents(shares[i]);
+          m.breakdown = bd;
           lodgingClaimsCents[m.idx] = shares[i];
         });
         totalLimCents += limCents;
@@ -445,28 +736,52 @@ export function compute(state) {
     lodgingLimitCents = allHaveLimit ? totalLimCents : null;
     lodgingClaimCents = totalClmCents;
   } else {
-    // 单目的地（含多人合开多间夜 / 多人分别开票 / 同城续住拆多张）
-    effectiveNights = lodging.length ? calcBucketCalendarNights(lodgingMeta) : tripNights;
-    if (globalNightlySumCents != null) {
-      lodgingLimitCents = isSiesta
-        ? Math.floor(globalNightlySumCents / 2)
-        : globalNightlySumCents * Math.max(1, effectiveNights);
+    // 单目的地（含多人合开多间夜 / 多人分别开票 / 同城跨淡旺季续住）
+    const singleDates = lodging.length ? calcBucketDates(lodgingMeta) : makeConsecutiveDates(state.start || '', tripNights);
+    effectiveNights = singleDates.length || tripNights;
+    if (primaryLodgingLoc?.lodging) {
+      let bd = null;
+      if (isSiesta) {
+        const sDate = singleDates[0] || primaryRefDate;
+        const sUnit = nightlySumCentsFor(primaryLodgingLoc, sDate) || 0;
+        lodgingLimitCents = Math.floor(sUnit / 2);
+        bd = summarizeLodgingForDates(primaryLodgingLoc, travelerLevelIdxs, [sDate]);
+        if (bd?.hasPeakNight) lodgingHasPeak = true;
+        lodgingBreakdownParts.push(`午休房按当日标准减半：${fromCents(lodgingLimitCents)}元（依据：${primaryLodgingLoc.sourceDoc} ${primaryLodgingLoc.sourcePage}）`);
+      } else if (singleDates.length) {
+        bd = summarizeLodgingForDates(primaryLodgingLoc, travelerLevelIdxs, singleDates);
+        lodgingLimitCents = bd.totalCents;
+        if (bd.hasPeakNight) lodgingHasPeak = true;
+        if (bd.isCrossSeason) lodgingCrossSeason = true;
+        lodgingBreakdownParts.push(bd.citeText);
+      } else {
+        lodgingLimitCents = globalNightlySumCents;
+      }
       lodgingClaimCents = Math.min(lodgingTotalCents, lodgingLimitCents);
+      const shares = allocateCents(lodgingClaimCents, lodgingMeta.map((m) => m.amtCents));
+      lodgingMeta.forEach((m, i) => {
+        m.limitCents = lodgingLimitCents;
+        m.limit = lodgingLimitCents != null ? fromCents(lodgingLimitCents) : null;
+        m.claimCents = shares[i];
+        m.claim = fromCents(shares[i]);
+        m.breakdown = bd;
+        lodgingClaimsCents[m.idx] = shares[i];
+      });
     } else {
       lodgingLimitCents = null;
       lodgingClaimCents = lodgingTotalCents;
+      const shares = allocateCents(lodgingClaimCents, lodgingMeta.map((m) => m.amtCents));
+      lodgingMeta.forEach((m, i) => {
+        m.limitCents = null;
+        m.limit = null;
+        m.claimCents = shares[i];
+        m.claim = fromCents(shares[i]);
+        lodgingClaimsCents[m.idx] = shares[i];
+      });
     }
-
-    const shares = allocateCents(lodgingClaimCents, lodgingMeta.map((m) => m.amtCents));
-    lodgingMeta.forEach((m, i) => {
-      m.limitCents = lodgingLimitCents;
-      m.limit = lodgingLimitCents != null ? fromCents(lodgingLimitCents) : null;
-      m.claimCents = shares[i];
-      m.claim = fromCents(shares[i]);
-      lodgingClaimsCents[m.idx] = shares[i];
-    });
   }
 
+  const lodgingBreakdownText = lodgingBreakdownParts.join('；');
   const lodgingLimit = lodgingLimitCents != null ? fromCents(lodgingLimitCents) : null;
   const lodgingClaim = fromCents(lodgingClaimCents);
   const lodgingClaims = lodgingClaimsCents.map(fromCents);
@@ -481,6 +796,7 @@ export function compute(state) {
   // 文件分类统计
   const activeFiles = (state.files || []).filter((f) => !f.duplicateOf && !f.ignored && f.status !== 'error');
   const invoiceFiles = activeFiles.filter((f) => ['train', 'plane', 'ship', 'lodging', 'transport-other', 'invoice-other'].includes(f.kind));
+  const folioFiles = activeFiles.filter((f) => f.kind === 'lodging-folio');
   const docFiles = activeFiles.filter((f) => f.kind === 'doc');
   const duplicateFiles = (state.files || []).filter((f) => Boolean(f.duplicateOf));
   const suspectedDupFiles = (state.files || []).filter((f) => Boolean(f.suspectedDuplicateOf) && !f.ignored && !f.duplicateOf);
@@ -491,6 +807,31 @@ export function compute(state) {
   const unknownFiles = (state.files || []).filter((f) => f.kind === 'unknown' && f.status === 'done' && !f.ignored);
   const errorFiles = (state.files || []).filter((f) => f.status === 'error');
 
+  // P0-1：同笔住宿双税票疑似重复检测（入住区间重叠/相近且金额差额 ≤ 1 元）
+  const suspectedDupLodgingIds = [];
+  const suspectedDupLodgingPairs = [];
+  for (let i = 0; i < lodgingMeta.length; i++) {
+    for (let j = i + 1; j < lodgingMeta.length; j++) {
+      const a = lodgingMeta[i];
+      const b = lodgingMeta[j];
+      if (Math.abs(a.amtCents - b.amtCents) > 100) continue;
+      let datesClose = false;
+      if (a.hasCheckIn && b.hasCheckIn) {
+        const overlap = [...a.dateSet].some((d) => b.dateSet.has(d));
+        datesClose = overlap || Math.abs(daysBetween(a.item.checkIn, b.item.checkIn)) <= 2;
+      } else if (a.areaKey === b.areaKey) {
+        datesClose = true;
+      }
+      if (!datesClose) continue;
+      const sameHotelExact = Boolean(a.item.hotel && b.item.hotel && a.item.hotel === b.item.hotel && a.item.checkIn && a.item.checkIn === b.item.checkIn && a.item.checkOut === b.item.checkOut);
+      if (n === 1 || sameHotelExact) {
+        if (!suspectedDupLodgingIds.includes(b.item.id)) suspectedDupLodgingIds.push(b.item.id);
+        suspectedDupLodgingPairs.push([a, b]);
+      }
+    }
+  }
+  const lodgingRawNightsSum = lodgingMeta.reduce((s, m) => s + (m.nights || 0), 0);
+
   const manualNoFileCount =
     legs.filter((l) => !l.fileId && ((Number(l.amount) || 0) > 0 || (Number(l.fee) || 0) > 0)).length +
     lodging.filter((l) => !l.fileId).length +
@@ -500,10 +841,16 @@ export function compute(state) {
     ? Math.max(0, Number(state.invoiceCountOverride) || 0)
     : autoInvoiceCount;
 
-  // ---------- 核对提示与阻断规则 ----------
+  // ---------- 核对提示与阻断规则（P0-2：必填项与导出阻断 100% 对齐） ----------
   const warnings = [];
   const W = (level, msg, cite = '', blocking = false) => warnings.push({ level, msg, cite, blocking });
 
+  if (!String(state.travelers || '').trim()) {
+    W('error', '请填写主出差人姓名（拖入含姓名的车票/机票可自动回填）。', RULES.inkAndNames, true);
+  }
+  if (!String(state.purpose || '').trim()) {
+    W('error', '请填写出差事由（拖入出差通知可自动识别或手动填写）。', RULES.attachDoc, true);
+  }
   if (!state.destination) {
     W('error', '请填写出差目的地（如“贵州省贵阳市观山湖区”或“北京市”），用于判定补助标准和住宿限额。', '', true);
   }
@@ -517,6 +864,9 @@ export function compute(state) {
     W('error', '请填写完整的出差开始日期与结束日期。', '', true);
   } else if (dateInverted) {
     W('error', `出差起止日期倒挂（开始 ${state.start} 晚于结束 ${state.end}），请修正后再打印或导出。`, '', true);
+  }
+  if (!state.fillDate) {
+    W('error', '请填写填单日期。', '', true);
   }
 
   const hasAnyExpenseEvidence = legs.length > 0 || lodging.length > 0 || misc.length > 0 || invoiceFiles.length > 0;
@@ -577,30 +927,62 @@ export function compute(state) {
   }
 
   // 住宿限额与多城/多职级提示
-  if (missingLodgingNights > 0 && lodgingTotal > 0) {
-    W('warn', `有 ${missingLodgingNights} 张住宿发票未能自动读出“住几晚”，当前暂按默认晚数估算限额，请在“住宿”栏对照发票备注栏补填准确晚数！`, RULES.lodgingReal);
+  if (folioFiles.length) {
+    W('info', `已识别 ${folioFiles.length} 份酒店账单/水单/预订单（已作入离店日期参考附单，不重复计入住宿费与单据张数）。`, '');
+  }
+  for (const [a, b] of suspectedDupLodgingPairs) {
+    W('warn', `疑似重复住宿票：「${a.item.hotel || '住宿1'}」（¥${fromCents(a.amtCents).toFixed(2)}）与「${b.item.hotel || '住宿2'}」（¥${fromCents(b.amtCents).toFixed(2)}）入住区间与金额相近（差额 ≤ 1 元），请核对是否与代订/酒店发票重复（可在“住宿”卡片一键忽略）。`, RULES.lodgingReal);
+  }
+  if (lodging.length > 0 && tripNights > 0) {
+    if (effectiveNights < tripNights) {
+      W('warn', `住宿晚数（${effectiveNights} 晚）与行程过夜数（${tripNights} 晚）不一致，请核对是否漏传住宿票、会务安排或多人合住。`, RULES.lodgingReal);
+    } else if (n === 1 && lodgingRawNightsSum > tripNights) {
+      W('warn', `住宿发票合计晚数（${lodgingRawNightsSum} 晚）超过行程过夜数（${tripNights} 晚），限额已按行程过夜区间（${effectiveNights} 晚）封顶，请核对起止日期或是否重复导入。`, RULES.lodgingReal);
+    }
+  }
+  const hasUnconfirmedNightsOverLimit = Boolean(
+    missingLodgingNights > 0 &&
+    lodgingLimitCents != null &&
+    lodgingTotalCents > lodgingLimitCents &&
+    scope !== 'kailiCity' &&
+    !isSiesta
+  );
+  if (missingLodgingNights > 0 && lodgingTotal > 0 && !hasUnconfirmedNightsOverLimit) {
+    const gapText = estimatedGapUsedNights > 0
+      ? `已暂按行程剩余空档 ${estimatedGapUsedNights} 晚估算限额`
+      : `当前暂按 ${effectiveNights} 晚估算限额`;
+    W('warn', `有 ${missingLodgingNights} 张住宿发票未读出入住日期/晚数（${gapText}），请在“住宿”栏对照原票核对并补填准确晚数！`, RULES.lodgingReal);
   }
   if (missingLodgingDatesForGroup && lodgingTotal > 0) {
     W('warn', '多人合单存在多张未填入住日期的住宿发票：当前已按单张最大晚数去重封顶以防限额虚增。若属分阶段续住，请补填入住/退房日期。', RULES.lodgingReal);
   }
+  if (missingLodgingCheckInForSeason && lodgingTotal > 0) {
+    W('info', '所赴目的地存在淡/旺季浮动标准，但部分住宿票未填实际入住日期；当前暂按出差开始日期推算（绝不使用开票日期）。如跨淡旺季月份请补填准确入离店日期。', RULES.lodgingReal);
+  }
   if (isMultiCityLodging && lodgingTotal > 0) {
-    const segDesc = lodgingMeta.map((m) => `${m.loc?.areaName || '未匹配'}(限额${m.limit != null ? m.limit.toFixed(0) : '-'}元)`).join(' + ');
-    W('info', `检测到多城市分段住宿，已按各住宿城市限额及日历区间去重分别核算：${segDesc}。`, RULES.lodgingReal);
+    const segDesc = lodgingMeta.map((m) => `${m.loc?.areaName || '未匹配'}(限额${m.limit != null ? m.limit.toFixed(0) : '-'}元${m.loc?.sourcePage ? `·${m.loc.sourcePage}` : ''})`).join(' + ');
+    W('info', `检测到多城市分段住宿，已按各住宿城市限额及日历区间去重逐晚核算：${segDesc}。`, RULES.lodgingReal);
   }
   if (hasMixedLevels) {
     W('info', `多人不同职级合单（${effectiveTravelers.map((t) => `${t.name}:${levelLabel(t.level)}`).join('、')}）：住宿限额已按各人对应职级分别累计。`, RULES.inkAndNames);
   }
   if (lodgingLimitCents != null && lodgingTotalCents > 0 && scope !== 'kailiCity') {
+    const formulaSuffix = lodgingBreakdownText ? ` 计算明细：${lodgingBreakdownText}。` : '';
+    const noteSuffix = primaryLodgingLoc?.note ? ` 注：${primaryLodgingLoc.note}。` : '';
     if (isSiesta) {
       if (lodgingTotalCents > lodgingLimitCents) {
-        W('warn', `当天往返（午休房）住宿费 ${lodgingTotal.toFixed(2)} 元超过午休房限额 ${lodgingLimit.toFixed(2)} 元，已按限额填报，超出自理。`, RULES.siesta);
+        W('warn', `当天往返（午休房）住宿费 ${lodgingTotal.toFixed(2)} 元超过午休房限额 ${lodgingLimit.toFixed(2)} 元，已按限额填报，超出自理。${formulaSuffix}`, RULES.siesta);
       } else {
-        W('info', `当天往返（午休房）住宿费 ${lodgingTotal.toFixed(2)} 元在限额 ${lodgingLimit.toFixed(2)} 元以内，需满足公务活动超半天条件。`, RULES.siesta);
+        W('info', `当天往返（午休房）住宿费 ${lodgingTotal.toFixed(2)} 元在限额 ${lodgingLimit.toFixed(2)} 元以内，需满足公务活动超半天条件。${formulaSuffix}`, RULES.siesta);
       }
+    } else if (hasUnconfirmedNightsOverLimit) {
+      // 严禁在晚数缺失/待确认时误导为“超出XX元由个人自理”！阻断出单引导核填晚数
+      const tripHint = tripNights > 0 && effectiveNights < tripNights ? `（行程共 ${tripNights} 晚）` : '';
+      W('error', `有 ${missingLodgingNights} 张住宿票未读出入住日期/晚数，当前按 ${effectiveNights} 晚核算限额（${lodgingLimit.toFixed(2)} 元）可能导致限额不足${tripHint}，请先在“住宿”栏核对原票并补充准确晚数后再出单。${formulaSuffix}`, RULES.lodgingReal, true);
     } else if (lodgingTotalCents > lodgingLimitCents) {
-      W('warn', `住宿费 ${lodgingTotal.toFixed(2)} 元超过总限额 ${lodgingLimit.toFixed(2)} 元，超出 ${fromCents(lodgingTotalCents - lodgingLimitCents).toFixed(2)} 元由个人自理，明细表已按限额填报。`, RULES.overSpend);
+      W('warn', `住宿费 ${lodgingTotal.toFixed(2)} 元超过总限额 ${lodgingLimit.toFixed(2)} 元，超出 ${fromCents(lodgingTotalCents - lodgingLimitCents).toFixed(2)} 元由个人自理，明细表已按限额填报。${formulaSuffix}${noteSuffix}`, RULES.overSpend);
     } else {
-      W('ok', `住宿费 ${lodgingTotal.toFixed(2)} 元在总限额 ${lodgingLimit.toFixed(2)} 元以内，凭发票据实报销。`, RULES.lodgingReal);
+      W('ok', `住宿费 ${lodgingTotal.toFixed(2)} 元在总限额 ${lodgingLimit.toFixed(2)} 元以内，凭发票据实报销。${formulaSuffix}${noteSuffix}`, RULES.lodgingReal);
     }
   } else if (lodgingLimitCents == null && lodgingTotalCents > 0 && state.destination) {
     W('warn', `无法匹配“${state.destination}”的住宿限额标准，请补全准确的省/市名称。`, RULES.lodgingReal);
@@ -765,13 +1147,14 @@ export function compute(state) {
       ? `（${fmtDate(l.checkIn)} 至 ${fmtDate(l.checkOut)}，${l.nights || effectiveNights} 晚）`
       : l.nights ? `（${l.nights} 晚）` : '';
     const selfPay = fromCents(Math.max(0, m.amtCents - claimCents));
+    const bdText = m?.breakdown?.citeText ? `（${m.breakdown.citeText}）` : '';
     items.push({
       group: '住宿费',
       name: `住宿费 ${l.hotel || ''}${l.city ? `[${l.city}]` : ''}${stayLabel}`.trim(),
       amount: claim,
       amountCents: claimCents,
       selfPay,
-      basis: `${itemArea} 限额 ${itemLimText}；发票 ${fromCents(m.amtCents).toFixed(2)} 元，实报 ${claim.toFixed(2)} 元${selfPay > 0 ? `（自理 ${selfPay.toFixed(2)} 元）` : ''}。${RULES.lodgingReal}`,
+      basis: `${itemArea} 限额 ${itemLimText}${bdText}；发票 ${fromCents(m.amtCents).toFixed(2)} 元，实报 ${claim.toFixed(2)} 元${selfPay > 0 ? `（自理 ${selfPay.toFixed(2)} 元）` : ''}。${RULES.lodgingReal}`,
       source: src ? src.name : '手动录入',
       fileId: l.fileId || '',
     });
@@ -828,9 +1211,19 @@ export function compute(state) {
     lodgingLimitCents,
     isMultiCityLodging,
     nightly,
+    primaryLodgingStd,
+    lodgingBreakdownText,
+    lodgingHasPeak,
+    lodgingCrossSeason,
+    lodgingSourcePage,
+    lodgingPdfPage,
+    lodgingEntryName,
     globalNightlySum,
     nights: tripNights,
     lodgingNights: effectiveNights,
+    lodgingRawNightsSum,
+    suspectedDupLodgingIds,
+    folioFiles,
     isSiesta,
     miscTotal,
     miscTotalCents,

@@ -4,10 +4,27 @@
 // ============================================================
 import { ALL_KNOWN_CITIES, QDN_COUNTIES, GUIZHOU_CITIES, HUB_TO_CITY, extractCleanCity } from './rules.js';
 
-// ---------- 文本规范化 ----------
+// ---------- 文本规范化（含 Chrome 打印 PDF 康熙部首 / CJK 部首扩展归一化，修复 P1-13） ----------
+const CJK_RADICAL_MAP = {
+  '⻋': '车', '⻜': '飞', '⻔': '门', '⻥': '鱼', '⻩': '黄', '⻓': '长', '⻄': '西', '⻪': '马',
+  '⻢': '马', '⻛': '风', '⻦': '鸟', '⻨': '麦', '⻬': '齐', '⻮': '齿', '⻰': '龙', '⻳': '龟',
+  '⻅': '见', '⻉': '贝', '⻗': '雨', '⻙': '韦', '⻚': '页', '⻝': '食', '⻠': '食', '⻣': '骨',
+  '⻤': '鬼', '⻧': '卤', '⻫': '齐', '⻭': '齿', '⻯': '龙',
+  '⼀': '一', '⼆': '二', '⼈': '人', '⼊': '入', '⼋': '八', '⼗': '十', '⼝': '口', '⼟': '土',
+  '⼤': '大', '⼥': '女', '⼦': '子', '⼩': '小', '⼭': '山', '⼯': '工', '⼲': '干', '⼼': '心',
+  '⼿': '手', '⽂': '文', '⽅': '方', '⽇': '日', '⽉': '月', '⽊': '木', '⽔': '水', '⽕': '火',
+  '⽤': '用', '⽥': '田', '⽩': '白', '⽬': '目', '⽯': '石', '⽴': '立', '⽶': '米', '⽺': '羊',
+  '⽼': '老', '⽿': '耳', '⾃': '自', '⾄': '至', '⾏': '行', '⾒': '见', '⾔': '言', '⾛': '走',
+  '⾜': '足', '⾝': '身', '⾞': '车', '⾟': '辛', '⾥': '里', '⾦': '金', '⻑': '长', '⾨': '门',
+  '⾯': '面', '⾵': '风', '⾶': '飞', '⾷': '食', '⾼': '高', '⿊': '黑',
+};
+const CJK_RADICAL_RE = new RegExp(`[${Object.keys(CJK_RADICAL_MAP).join('')}]`, 'g');
+
 export function normalizeText(t) {
   if (!t) return '';
   return String(t)
+    .normalize('NFKC')
+    .replace(CJK_RADICAL_RE, (c) => CJK_RADICAL_MAP[c] || c)
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
@@ -16,9 +33,9 @@ export function normalizeText(t) {
     .replace(/[：]/g, ':')
     .replace(/[（]/g, '(')
     .replace(/[）]/g, ')')
-    .replace(/([\u4e00-\u9fa5])[ \t]+(?=[\u4e00-\u9fa5])/g, '$1')
     .replace(/[，]/g, ',')
-    .replace(/\u3000/g, ' ');
+    .replace(/\u3000/g, ' ')
+    .replace(/([\u4e00-\u9fa5])[ \t]+(?=[\u4e00-\u9fa5])/g, (m, ch, offset, str) => (ch === '日' && /\d$/.test(str.slice(0, offset)) ? m : ch));
 }
 
 export function pad2(n) {
@@ -117,9 +134,9 @@ export function isRedOrVoidInvoice(text, fileName = '') {
   return false;
 }
 
-// ---------- 金额提取（P0-01 放宽价税合计跨度至 55 字并支持跨行，P0-03 严格过滤负数金额） ----------
+// ---------- 金额提取（P0-01 放宽价税合计跨度至 55 字并支持跨行，P0-03 严格过滤负数金额，兼容 OCR 小数点空格如 513. 76） ----------
 export function extractAmounts(text) {
-  const t = normalizeText(text);
+  const t = normalizeText(text).replace(/(\d+)\s*\.\s+(\d{1,2})(?![.\d])/g, '$1.$2');
   const amounts = [];
   const isPrecededByMinus = (str, numStartIdx) => {
     const before = str.slice(Math.max(0, numStartIdx - 3), numStartIdx);
@@ -260,13 +277,15 @@ function stripOtaSeller(text) {
     .replace(/[\u4e00-\u9fa5]{2,8}(?:电子商务|网络科技|信息技术|商旅服务|票务代理)有限公司/g, ' ');
 }
 
-// 剔除航空公司开票方/承运人名称（解决“厦门航空”“东方航空(上海)”“中国国航(北京)”总部城市抢占航段首位）
-const AIRLINE_NAME_RE = /(?:中国国际航空|中国国航|中国东方航空|东方航空|中国南方航空|南方航空|海南航空|厦门航空|四川航空|深圳航空|春秋航空|吉祥航空|山东航空|天津航空|北京首都航空|首都航空|成都航空|多彩贵州航空|华夏航空|祥鹏航空|河北航空|昆明航空|重庆航空|西藏航空|上海航空|江西航空|桂林航空|长安航空|乌鲁木齐航空|长龙航空|瑞丽航空|奥凯航空|东海航空|北部湾航空|青岛航空|大连航空|福州航空|云南航空|大新华航空|金鹏航空|幸福航空|西部航空|国航|东航|南航|海航|厦航|川航|深航|山航|上航)(?:股份)?(?:有限(?:责任)?公司)?/g;
+// 剔除航空公司开票方/承运人名称（兼容 OCR 错字如 航罕/航室/航宇，解决“厦门航空/天津航罕/东方航空”污染航段！）
+const AIRLINE_NAME_RE = /(?:中国国际|中国东方|东方|中国南方|南方|海南|厦门|四川|深圳|春秋|吉祥|山东|天津|北京首都|首都|成都|多彩贵州|华夏|祥鹏|河北|昆明|重庆|西藏|上海|江西|桂林|长安|乌鲁木齐|长龙|瑞丽|奥凯|东海|北部湾|青岛|大连|福州|云南|大新华|金鹏|幸福|西部)航[空罕室宇宝突](?:股份)?(?:有限(?:责任)?公司)?|(?:中国国航|国航|东航|南航|海航|厦航|川航|深航|山航|上航)(?:股份)?(?:有限(?:责任)?公司)?/g;
 
 export function stripCarrierAndSeller(text) {
   return stripOtaSeller(stripBuyerBoilerplate(text))
     .replace(AIRLINE_NAME_RE, ' ')
     .replace(/销(?:售)?方[^\n]{0,12}?名称[:：]?[^\n]{0,40}/g, ' ')
+    .replace(/(?:填开单位|销售单位|代开单位)[:：]?[^\n]{0,40}/g, ' ')
+    .replace(/销售网点代号[:：]?[^\n\s]{0,30}/g, ' ')
     .replace(/承运人[:：]?[^\n\s]{0,20}/g, ' ');
 }
 
@@ -289,6 +308,7 @@ export const KIND_LABEL = {
   plane: '飞机票/行程单',
   ship: '轮船票',
   lodging: '住宿发票',
+  'lodging-folio': '住宿明细附单（不重复计费）',
   'transport-other': '长途汽车客运票',
   'invoice-other': '其他发票',
   dining: '餐费发票（不计差旅）',
@@ -302,41 +322,47 @@ export const KIND_LABEL = {
 const KEYS = {
   train: ['铁路电子客票', '电子发票(铁路电子客票)', '中国铁路', '乘车日期', '车次', '座位类型', '二等座', '一等座', '商务座', '硬卧', '软卧', '硬座', '开车', '到达站', '出发站', '检票口', '电子客票号'],
   plane: [
-    '航空运输电子客票行程单', '电子客票行程单', '航空运输', '航空客运', '代订机票', '机票款', '机票',
-    '航班号', '航班', '舱位', '民航发展基金', '民航发展基全', '燃油附加费', '承运人', '乘机人',
+    '航空运输电子客票行程单', '电子客票行程单', '电子客票号码', '行程单', '航空运输', '航空客运', '代订机票', '机票款', '机票',
+    '航班号', '航班', '舱位', '经济舱', '公务舱', '商务舱', '头等舱',
+    '民航发展基金', '民航发展基全', '民航发展', '燃油附加费', '燃油附加', '其他税费', '承运人', '乘机人',
     '登机', '客票级别', '国内国际标识', '航站楼', '始发地', '目的地机场',
+    '销售网点代号', '填开单位', '填开日期', '不得自愿签转', '免费行李',
+    '龙洞堡', '美兰', '大兴', '虹桥', '浦东', '天府', '双流', '宝安', '萧山', '长水', '黄花', '禄口', '高崎',
     '中国国际航空', '中国国航', '东方航空', '南方航空', '海南航空', '厦门航空', '四川航空',
     '深圳航空', '春秋航空', '吉祥航空', '山东航空', '天津航空', '首都航空', '成都航空', '多彩贵州航空', '华夏航空', '祥鹏航空',
   ],
   ship: ['船票', '水路客运', '水路运输', '客轮', '轮渡', '渡船', '客船', '水运客票', '航次'],
-  lodging: ['住宿服务', '住宿费', '代订住宿', '代订房费', '客房费', '房费', '入住', '离店', '退房', '酒店', '宾馆', '旅馆', '饭店', '间夜'],
+  lodging: ['住宿服务', '住宿费', '代订住宿', '代订房费', '代订房', '客房服务', '客房费', '客房', '房费', '酒店服务', '住宿', '入住', '离店', '退房', '酒店', '宾馆', '旅馆', '饭店', '民宿', '客栈', '度假村', '招待所', '公寓', '间夜', '房晚'],
   dining: ['餐饮服务', '餐饮费', '餐费', '用餐费', '就餐费', '外卖', '饮食服务', '中餐', '晚餐', '早餐'],
   transportIntercity: ['长途汽车', '汽车客运', '公路客运', '客运班车', '汽车票', '客车票', '班车', '大巴', '城际快巴', '旅客运输服务', '客运服务', '客运站'],
   doc: ['通知', '邀请函', '培训班', '研讨会', '论坛', '关于举办', '关于召开', '关于开展', '方案', '会议日程', '会议议程', '报到时间', '报到地点', '参会回执', '主办单位', '承办单位', '特此通知', '公函'],
-  invoiceStrong: ['发票号码', '电子发票', '增值税电子普通发票', '增值税普通发票', '增值税专用发票', '纳税人识别号', '国家税务总局', '价税合计', '开票日期', '校验码', '机器编号', '财政电子票据', '非税收入'],
+  invoiceStrong: ['发票号码', '电子发票', '增值税电子普通发票', '增值税普通发票', '增值税专用发票', '纳税人识别号', '国家税务总局', '价税合计', '开票日期', '填开日期', '校验码', '机器编号', '财政电子票据', '非税收入'],
   oldForm: ['旅差费报销明细表', '国内公务差旅审批单', '原始单据粘贴单', '差旅费报销清单', '在途伙食津贴', '住勤费'],
 };
 
-// 精确不予报销检测（规则 5 + P0-07：严格避开城际长途汽车客运发票及正常车票退改签免责声明）
+// 精确不予报销检测（规则 5 + P0-07：严格避开城际长途汽车客运发票、正常航空行程单“保险费:0.00”与“不得自愿签转”免责栏）
 function detectNonReimbursable(t, tCompact, fn) {
   // 先排除明确的长途汽车客运票误命中（如“XX汽车客运站”不是网约车/出租车）
   const isClearIntercityBus = /汽车客运站|长途汽车|公路客运|客运班车|城际快巴|客车票/.test(tCompact);
+  const isAirOrRailItinerary = /航空运输|电子客票行程单|电子客票号码|销售网点代号|国内国际标识|民航发展基|燃油附加|不得自愿签转|铁路电子客票|中国铁路|机票电子行程单/.test(tCompact + fn);
 
   // A. 退改签费 / 签转费 / 订票费 / 手续费
   const refundItemRe = /\*[^*]*(?:退票费|改签费|签转费|变更费|变更手续费|退票手续费|订票费|订票服务费|代订服务费|误机费)[^*]*\*|退票报销凭证|铁路电子客票\(退票\)|退票费收据|退票费电子发票|改签费电子发票|(?:退票|改签|签转|变更)(?:手续)?费[:：¥]?\s*\d|(?:订票|代订)(?:手续|服务)?费[:：¥]?\s*\d|项目名称[^\n]{0,20}(?:退票费|改签费|签转费|订票费)/;
   const refundFileRe = /退票费|改签费|签转费|退票凭证|退票单|改签单|手续费/;
-  // 若票面出现“退票费”或“改签费”且无正常车票席别词，亦视为退改签凭证
+  // 若票面出现“退票费”或“改签费”且无正常车票席别词，亦视为退改签凭证（排除行程单“不得自愿签转”）
   const hasRefundStrong = /退票费|改签费|签转费|退票凭证|退票报销凭证|变更手续费/.test(tCompact) && !/(?:退票|改签)(?:规定|须知|规则|说明|条件|请登录|办理)/.test(tCompact);
   const refundOnlyWithoutRide = /(?:退票费|改签费|签转费)/.test(tCompact) && !/(?:二等座|一等座|商务座|硬卧|软卧|硬座|经济舱|公务舱|头等舱)/.test(tCompact);
-  if (refundItemRe.test(t) || refundFileRe.test(fn) || (hasRefundStrong && refundOnlyWithoutRide) || (refundOnlyWithoutRide && /退票|改签|签转/.test(tCompact))) {
+  if (refundItemRe.test(t) || refundFileRe.test(fn) || (hasRefundStrong && refundOnlyWithoutRide) || (refundOnlyWithoutRide && /退票|改签|签转/.test(tCompact) && !/不得自愿签转|不得签转|不可签转/.test(tCompact))) {
     return { subType: 'refund-change', reason: '退改签/订票/手续费凭证：按学院报销规定不计入报销范围' };
   }
 
-  // B. 交通意外保险 / 航意险 / 延误险 / 各类保险
-  const insItemRe = /\*[^*]*(?:保险|航意险|意外险|延误险)[^*]*\*|航空意外(?:伤害)?保险|交通意外(?:伤害)?保险|航班延误险|旅行综合险|人身意外险|电子保险单|保险费发票|保险费[:：¥]?\s*\d|保险单号[:：]?\s*[A-Z0-9]{6,}/;
+  // B. 交通意外保险 / 航意险 / 延误险 / 各类保险（严防数电航空行程单固定栏目“保险费: 0.00”误杀！）
+  const insItemRe = /\*[^*]*(?:保险|航意险|意外险|延误险)[^*]*\*|航空意外(?:伤害)?保险|交通意外(?:伤害)?保险|航班延误险|旅行综合险|人身意外险|电子保险单|保险费发票|保险单号[:：]?\s*[A-Z0-9]{6,}/;
+  const insFeeMatch = tCompact.match(/保险费[:：¥]?(?:CNY)?([0-9]+(?:\.\d{1,2})?)/i);
+  const hasPositiveInsFee = Boolean(insFeeMatch && parseFloat(insFeeMatch[1]) > 0 && !isAirOrRailItinerary);
   const insFileRe = /保险|航意险|延误险|保单/;
   const insNegativeDisclaimer = /(?:不含|不含有|未含|自愿购买|可选购)[^。\n]{0,8}(?:意外)?保险/;
-  if (insItemRe.test(t) || insFileRe.test(fn) || (/航意险|延误险|意外保险/.test(tCompact) && !insNegativeDisclaimer.test(t))) {
+  if (!isAirOrRailItinerary && (insItemRe.test(t) || hasPositiveInsFee || insFileRe.test(fn) || (/航意险|延误险|意外保险/.test(tCompact) && !insNegativeDisclaimer.test(t)))) {
     return { subType: 'insurance', reason: '交通意外险/航意险/延误险：按学院报销规定不计入报销范围' };
   }
 
@@ -411,21 +437,25 @@ export function classify(text, fileName = '') {
     return { kind: 'non-reimbursable', scores: s, subType: nonReimb.subType, reason: nonReimb.reason };
   }
 
-  // 5. 火车票 / 铁路电子客票（排除已被上方拦截的退改签凭证）
+  // 5. 火车票 / 铁路电子客票（排除已被上方拦截的退改签凭证及数电航空行程单）
+  const looksAirBySig = /电子客票号码|行程单|销售网点代号|国内国际标识|不得自愿签转|机票|航空/.test(tCompact + fn);
   if (
     /铁路电子客票|中国铁路/.test(tCompact) ||
-    (s.train >= 3 && s.train >= s.plane) ||
-    (hasTrainNo && hasStationPair && (s.train >= 2 || hasAmount))
+    (!looksAirBySig && s.train >= 3 && s.train >= s.plane) ||
+    (!looksAirBySig && hasTrainNo && hasStationPair && (s.train >= 2 || hasAmount))
   ) {
     return { kind: 'train', scores: s, reason: '铁路电子客票/火车票特征匹配' };
   }
 
-  // 6. 飞机票 / 新版数电航空行程单 / OTA 代订机票电子发票（支持跨行去空白与 OCR 容错）
+  // 6. 飞机票 / 新版数电航空行程单 / OTA 代订机票电子发票（兼容红章遮挡标题的 OCR 脏文本与文件名线索）
   const hasAirStrong =
-    /航空运输电子客票行程单|电子客票行程单|民航发展基[金全]|燃油附加费|航空运输服务|航空客运|代订机票|机票款/.test(tCompact) ||
+    /航空运输电子客票行程单|电子客票行程单|民航发展基[金全]|燃油附加[费贵]|航空运输服务|航空客运|代订机票|机票款/.test(tCompact) ||
+    /电子客票号码[:：]?\d{10,15}|销售网点代号|国内国际标识|不得自愿签转/.test(tCompact) ||
+    (/行程单/.test(tCompact) && (/电子发票|电子客票|填开日期|填开单位|承运人|乘机人|经济[舱验]|CNY|机票|航空/.test(tCompact) || /机票|航空|行程单/.test(fn))) ||
+    (/机票|航空|行程单/.test(fn) && (isTaxInvoice || hasAmount || /CNY|¥|合计|票价|填开|经济|航空|自[:：]|至[:：]/.test(tCompact))) ||
     /电子发票.*航空|航空.*电子发票/.test(tCompact) ||
     /\*(?:运输服务|旅客运输服务|经纪代理服务)\*[^*\n]{0,16}(?:航空|机票|客票)/.test(tCompact) ||
-    (hasFlightNo && /机场|航站楼|经济舱|商务舱|公务舱|头等舱|承运人|乘机人|票价|电子客票|登机/.test(tCompact)) ||
+    (hasFlightNo && /机场|航站楼|经济[舱验]|商务舱|公务舱|头等舱|承运人|乘机人|票价|电子客票|登机/.test(tCompact)) ||
     (s.plane >= 2 && (isTaxInvoice || hasFlightNo || /机票|航空/.test(fn)));
   if (hasAirStrong) {
     return { kind: 'plane', scores: s, reason: '航空电子客票/行程单/代订机票特征匹配' };
@@ -448,14 +478,34 @@ export function classify(text, fileName = '') {
     return { kind: 'doc', scores: s, reason: '会议通知/邀请函/日程文件（不含发票凭据特征）' };
   }
 
-  // 9. 住宿发票（含 OTA 携程/同程 "*旅游服务*代订住宿费"）
-  const hasOtaLodging = /代订住宿|代订房费|旅游服务\*.*住宿|住宿服务/.test(tCompact);
-  if (hasOtaLodging || (s.lodging >= 2 && (isTaxInvoice || /住宿/.test(t)) && !/\*餐饮服务\*/.test(tCompact))) {
-    return { kind: 'lodging', scores: s, reason: hasOtaLodging ? '住宿/代订住宿费发票' : '住宿费发票' };
+  // 9. 住宿发票 vs 酒店账单/水单/预订单（P0-1：区分正规税票与酒店消费明细附单，附单仅作日期参考不重复计费！）
+  const hasDiningStrong = /\*[^*]*(?:餐饮|饮食|食品|烟酒)[^*]*\*|餐饮服务|餐饮费|餐费|用餐费|就餐费/.test(tCompact);
+  const hasStrongLodgingItem =
+    /\*[^*]*(?:住宿|房费|客房|酒店|代订房|宾馆|民宿)[^*]*\*|住宿服务|住宿费|代订住宿|代订房费|代订房|旅游服务\*.*(?:住宿|房)|酒店服务|客房费|客房服务|房费/.test(tCompact);
+  const sellerBlock = (t.match(/销\s*(?:售)?\s*方[\s\S]{0,160}/) || [''])[0].replace(/\s+/g, '');
+  const hasHotelSeller =
+    /(?:大酒店|酒店|宾馆|旅馆|度假村|民宿|客栈|招待所|公寓|旅社|山庄)/.test(sellerBlock || tCompact) ||
+    (/(?:大饭店|饭店)/.test(sellerBlock || tCompact) && !hasDiningStrong && !/餐饮|餐费|菜品|酒水|宴席/.test(tCompact));
+  const hasLodgingFileHint = /住宿|酒店|宾馆|房费|民宿|客栈|旅馆/.test(fn);
+  const hasOfficialInvoiceNo = /(?:发票号码|发票代码)\s*[:：]?\s*[0-9]{8,20}/.test(t) || /\b2[0-9]{19}\b/.test(t);
+  const hasTaxHeaderSignal = /国家税务总局|电子发票|增值税(?:电子)?(?:普通|专用)?发票|纳税人识别号|校验码|价税合计/.test(tCompact);
+  const isFormalLodgingTax = hasOfficialInvoiceNo || hasTaxHeaderSignal;
+  const isFolioSignal = /消费明细|结算单|宾客账单|客人账单|入住单|退房单|水单|预订单|预订确认|确认单|行程确认|酒店账单|房费清单|费用明细|账单明细|离店结账|押金单|账单|Folio|Guest\s*Folio/i.test(tCompact + fn);
+  const looksLikeLodgingDoc =
+    !hasDiningStrong && (
+      hasStrongLodgingItem ||
+      ((hasHotelSeller || hasLodgingFileHint) && (isTaxInvoice || hasAmount || isFolioSignal)) ||
+      (s.lodging >= 2 && (isTaxInvoice || /住宿|房费|客房|酒店|宾馆|民宿/.test(tCompact)))
+    );
+  if (looksLikeLodgingDoc) {
+    if (!isFormalLodgingTax && isFolioSignal) {
+      return { kind: 'lodging-folio', scores: s, reason: '酒店账单/水单/预订单（作入离店日期参考附单，不重复计费与张数）' };
+    }
+    return { kind: 'lodging', scores: s, reason: hasStrongLodgingItem ? '住宿/房费/代订住宿发票' : '酒店/宾馆住宿费发票' };
   }
 
-  // 10. 餐饮发票（单独拦截，避免混入差旅杂费）
-  if ((s.dining >= 1 || /吃饭|餐费|餐饮/.test(fn)) && (isTaxInvoice || hasAmount) && s.lodging < 2) {
+  // 10. 餐饮发票（单独拦截，避免混入差旅杂费；排除仅含“早餐”字样的正规住宿票，但显式“*餐饮服务*餐费”即便是酒店开具也应判为餐饮）
+  if ((hasDiningStrong || ((s.dining >= 1 || /吃饭|餐费|餐饮/.test(fn)) && !hasStrongLodgingItem && !hasHotelSeller && s.lodging < 2)) && (isTaxInvoice || hasAmount)) {
     return { kind: 'dining', scores: s, reason: '餐饮消费发票（差旅已发放伙食补助，默认不计入杂费）' };
   }
 
@@ -553,7 +603,7 @@ function extractInvoiceNo(text) {
 
 function extractInvoiceDate(text) {
   const t = normalizeText(text);
-  const m = t.match(/开票日期[:：]?\s*(20[123]\d)\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})/);
+  const m = t.match(/(?:开票日期|填开日期|出票日期)\s*[:：]?\s*(20[123]\d)\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})/);
   return m ? mkIso(m[1], m[2], m[3]) : '';
 }
 
@@ -663,8 +713,9 @@ export function extractTrain(text) {
   };
 }
 
-export function extractPlane(text) {
+export function extractPlane(text, fileName = '') {
   const t = normalizeText(text);
+  const fn = normalizeText(fileName || '');
   const amounts = extractAmounts(t);
   const invoiceNo = extractInvoiceNo(t);
   const invoiceDate = extractInvoiceDate(t);
@@ -685,19 +736,29 @@ export function extractPlane(text) {
   const fund = amounts.find((a) => a.label.includes('民航'))?.value
     || (() => { const m = tCompactAir.match(/民航发展基[金全][^\d¥]{0,12}[¥]?\s*([0-9]+(?:\.\d{1,2})?)/); return m ? parseFloat(m[1]) : null; })();
   const fuel = amounts.find((a) => a.label.includes('燃油'))?.value
-    || (() => { const m = tCompactAir.match(/燃油附加[费贵][^\d¥]{0,12}[¥]?\s*([0-9]+(?:\.\d{1,2})?)/); return m ? parseFloat(m[1]) : null; })();
+    || (() => { const m = tCompactAir.match(/(?:燃油|歇油)附加[费贵][^\d¥]{0,12}[¥]?\s*([0-9]+(?:\.\d{1,2})?)/); return m ? parseFloat(m[1]) : null; })();
   const vatTax = amounts.find((a) => a.label === '增值税税额' || a.label === '税额')?.value || null;
 
-  // 乘机日期与起飞时刻 HH:mm（排除“开票日期/出票日期/填票日期/打印日期”）
+  // 乘机日期与起飞时刻 HH:mm（P0-3：显式屏蔽“填开日期/开票日期/出票日期/填票日期/打印日期”，严禁用填开日冒充乘机日！）
+  const tDateFix = t.replace(/(20[123]\d)\s*年\s*([01oOlI]?\d)\s*月\s*([0-3oOlI][0-9oOlI]?)\s*[日晶目]?/g, (_, y, mo, d) => {
+    const fixD = (s) => s.replace(/[oO]/g, '0').replace(/[lI]/g, '1');
+    return `${y}年${fixD(mo)}月${fixD(d)}日`;
+  });
+  const tNoIssueDate = tDateFix.replace(/(?:填开日期|开票日期|出票日期|填票日期|打印日期)\s*[:：]?\s*(20[123]\d)\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?/g, ' ');
   let date = '';
   let time = '';
-  const md = t.match(/(?:乘机日期|乘机日|航班日期|出发日期|起飞时间|(?<!开票|出票|填票|打印)日期)[:：]?\s*(20[123]\d)\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})(?:[^\d\n]{0,4}(\d{1,2})[:：](\d{2}))?/);
+  const md =
+    tNoIssueDate.match(/(?:乘机日期|乘机日|航班日期|出发日期|起飞时间|(?<!开票|出票|填开|填票|打印)日期)\s*[:：]?\s*(20[123]\d)\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})(?:[^\d\n]{0,4}(\d{1,2})[:：](\d{2}))?/) ||
+    tNoIssueDate.match(/(?:自\s*[:：]|经济[舱验]|公务舱|商务舱|头等舱|航班)[^\n]{0,45}(20[123]\d)\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})(?:[^\d\n]{0,4}(\d{1,2})[:：](\d{2}))?/);
   if (md) {
-    date = mkIso(md[1], md[2], md[3]);
-    if (md[4] != null && md[5] != null) time = normalizeHHMM(md[4], md[5]);
+    const cand = mkIso(md[1], md[2], md[3]);
+    if (cand && cand !== invoiceDate) {
+      date = cand;
+      if (md[4] != null && md[5] != null) time = normalizeHHMM(md[4], md[5]);
+    }
   }
   if (!date) {
-    const dtWithTime = t.match(/(20[123]\d)\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?\s+(\d{1,2})[:：](\d{2})/);
+    const dtWithTime = tNoIssueDate.match(/(20[123]\d)\s*[年\-/.]\s*(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?\s+(\d{1,2})[:：](\d{2})/);
     if (dtWithTime && mkIso(dtWithTime[1], dtWithTime[2], dtWithTime[3]) !== invoiceDate) {
       date = mkIso(dtWithTime[1], dtWithTime[2], dtWithTime[3]);
       time = normalizeHHMM(dtWithTime[4], dtWithTime[5]);
@@ -705,34 +766,46 @@ export function extractPlane(text) {
   }
   if (!time) {
     const tm =
-      t.match(/(?:起飞时间|起飞|出发时间|时间)[:：]?\s*(\d{1,2})[:：](\d{2})/) ||
+      t.match(/(?:起飞时间|起飞|出发时间|时间)\s*[:：]?\s*(\d{1,2})[:：](\d{2})/) ||
       t.match(/\b([01]\d|2[0-3]):([0-5]\d)\b/);
     if (tm) time = normalizeHHMM(tm[1], tm[2]);
   }
   if (!date) {
-    const allDates = extractDates(t).filter((d) => d.iso !== invoiceDate);
-    date = allDates.length ? allDates[0].iso : invoiceDate;
+    const allDates = extractDates(tNoIssueDate).filter((d) => d.iso !== invoiceDate);
+    if (allDates.length) {
+      date = allDates[0].iso;
+    } else if (fn) {
+      // OCR 识糊表格极小字号乘机日期时，安全回退至文件名中的乘机日期（绝不用填开日期冒充！）
+      const fnDates = extractDates(fn).filter((d) => d.iso !== invoiceDate);
+      if (fnDates.length) date = fnDates[0].iso;
+    }
+    // P0-3：若仍无法提取真实乘机日，保持空字符串并由 missingFields 标为“待补”，严禁用 invoiceDate 填开日冒充！
   }
 
-  // 清洗购买方、OTA、航空公司抬头，杜绝“厦门航空/东方航空/中国国航”污染航段首位！
+  // 清洗购买方、OTA、航空公司抬头（含 OCR 错字如航罕/航室）、填开单位，杜绝污染航段！
   const cleanT = stripCarrierAndSeller(t);
+  const stripAirTail = (s) => String(s || '')
+    .replace(/(?:[\u4e00-\u9fa5]{1,4}航[空罕室宇宝突]|航[空罕室宇宝突]|经济[舱验]|公务舱|商务舱|头等舱|承运|不得自愿|免费行李|合计|票价|金额|税额|电子客票|填开|签注).*$/, '')
+    .trim();
   let from = '', to = '';
 
-  // 方式1：结构化行程单 "自 FROM: 贵阳龙洞堡 T2 ... 至 TO: 北京大兴 T1"
-  const fromLbl = firstMatch(cleanT, /(?:自\s*FROM|始发站|出发机场|出发地|FROM)[:：\s]+([\u4e00-\u9fa5A-Za-z]{2,10}(?:国际机场|机场)?(?:\s*T[1-4])?)/i);
-  const toLbl = firstMatch(cleanT, /(?:至\s*TO|到达站|到达机场|目的地|TO)[:：\s]+([\u4e00-\u9fa5A-Za-z]{2,10}(?:国际机场|机场)?(?:\s*T[1-4])?)/i);
+  // 方式1：结构化行程单 "自 FROM: 贵阳龙洞堡 T2 ... 至 TO: 北京大兴 T1" 或 "自: 贵阳 龙洞堡 ... 至: 海口 美兰"
+  const fromLbl = firstMatch(cleanT, /(?:自\s*FROM|始发站|出发机场|出发地|FROM)[:： \t]+([\u4e00-\u9fa5A-Za-z]{2,12}(?:国际机场|机场)?(?:[ \t]*T[1-4])?)/i)
+    || firstMatch(cleanT, /(?:^|\n)[ \t]*自[ \t]*[:：][ \t]*([\u4e00-\u9fa5]{2,12}(?:[ \t]*[\u4e00-\u9fa5]{2,6})?)/);
+  const toLbl = firstMatch(cleanT, /(?:至\s*TO|到达站|到达机场|目的地|TO)[:： \t]+([\u4e00-\u9fa5A-Za-z]{2,12}(?:国际机场|机场)?(?:[ \t]*T[1-4])?)/i)
+    || firstMatch(cleanT, /(?:^|\n)[ \t]*至[ \t]*[:：][ \t]*([\u4e00-\u9fa5]{2,12}(?:[ \t]*[\u4e00-\u9fa5]{2,6})?)/);
   if (fromLbl && toLbl) {
-    const a = cleanAirportName(fromLbl);
-    const b = cleanAirportName(toLbl);
+    const a = cleanAirportName(stripAirTail(fromLbl));
+    const b = cleanAirportName(stripAirTail(toLbl));
     if (a && b && a !== b) { from = a; to = b; }
   }
 
   // 方式2：自 ... 至 ...（常见中文电子行程单版式）
   if (!from || !to) {
-    const selfTo = cleanT.match(/自\s*([\u4e00-\u9fa5]{2,8}(?:国际机场|机场)?(?:\s*T[1-4])?)\s*(?:至|到)\s*([\u4e00-\u9fa5]{2,8}(?:国际机场|机场)?(?:\s*T[1-4])?)/);
+    const selfTo = cleanT.match(/自\s*[:：]?\s*([\u4e00-\u9fa5]{2,10}(?:国际机场|机场)?(?:\s*T[1-4])?)\s*(?:至|到)\s*[:：]?\s*([\u4e00-\u9fa5]{2,10}(?:国际机场|机场)?(?:\s*T[1-4])?)/);
     if (selfTo) {
-      const a = cleanAirportName(selfTo[1]);
-      const b = cleanAirportName(selfTo[2]);
+      const a = cleanAirportName(stripAirTail(selfTo[1]));
+      const b = cleanAirportName(stripAirTail(selfTo[2]));
       if (a && b && a !== b) { from = a; to = b; }
     }
   }
@@ -754,11 +827,23 @@ export function extractPlane(text) {
     }
   }
 
-  // 方式4：剔除航司抬头后按出现顺序扫描城市/机场（仅 1 个城市时绝不硬编码 from='凯里'！）
+  // 方式4：剔除航司抬头后按出现顺序扫描城市/机场；仍缺失时回退至文件名航段线索（如 "贵阳-海口"）
   const cities = findCities(cleanT);
   if ((!from || !to) && cities.length >= 2) {
     from = cities[0];
     to = cities[1];
+  }
+  if ((!from || !to) && fn) {
+    const fnRoute = fn.match(/([\u4e00-\u9fa5]{2,6})\s*(?:->|→|—|－|-|至|到)\s*([\u4e00-\u9fa5]{2,6})/);
+    if (fnRoute) {
+      const a = extractCleanCity(fnRoute[1]);
+      const b = extractCleanCity(fnRoute[2]);
+      if (a && b && a !== b) { from = a; to = b; }
+    }
+    if (!from || !to) {
+      const fnCities = findCities(fn);
+      if (fnCities.length >= 2) { from = fnCities[0]; to = fnCities[1]; }
+    }
   }
 
   // P0-02：新版数电航空行程单含 9% 增值税税额，以含税合计反推主体额确保 amount + fee === totalAmt！
@@ -777,6 +862,13 @@ export function extractPlane(text) {
     amount = totalAmt;
   } else {
     amount = fareOnly || null;
+  }
+  if (!amount && fn) {
+    const fnAmt = fn.match(/[-_\s¥]([0-9]{2,5}(?:\.\d{1,2})?)\s*(?:元)?(?:\.[a-z0-9]+)?$/i);
+    if (fnAmt) {
+      const v = parseFloat(fnAmt[1]);
+      if (v > 0 && v < 50000) amount = v;
+    }
   }
 
   const missing = [];
@@ -846,11 +938,14 @@ export function extractShip(text) {
   };
 }
 
-export function extractLodging(text) {
+export function extractLodging(text, fileName = '') {
   const t = normalizeText(text);
+  const fn = normalizeText(fileName || '');
   const amounts = extractAmounts(t);
   const invoiceDate = extractInvoiceDate(t);
   const invoiceNo = extractInvoiceNo(t);
+  const orderNo =
+    firstMatch(t, /(?:订单编号|订单号|预订单号|预订号|确认号|房单号|结账单号|Order\s*(?:No|ID|#)?)\s*[:：#]?\s*([A-Za-z0-9\-]{6,32})/i) || '';
   const anchorYear = invoiceDate ? +invoiceDate.slice(0, 4) : (extractDates(t)[0]?.y || new Date().getFullYear());
   const anchorMonth = invoiceDate ? +invoiceDate.slice(5, 7) : (extractDates(t)[0]?.m || 1);
 
@@ -888,9 +983,13 @@ export function extractLodging(text) {
     if (mOut) checkOut = mkIso(mOut[1], mOut[2], mOut[3]);
   }
 
-  // 写法3：省略年份的月日范围 "订单日期:6-5至6-6" / "8月9日至8月11日" / "08.09-08.11" / "6月5日-6日"
+  // 写法3：省略年份的月日范围 "订单日期:6-5至6-6" / "8月9日至8月11日" / "08.09-08.11" / "备注 12.11-12.13" / "6月5日-6日"
+  const tailIdxEarly = t.lastIndexOf('价税合计');
+  const remarkSliceEarly = tailIdxEarly >= 0 ? t.slice(tailIdxEarly) : '';
   if (!checkIn || !checkOut) {
-    const mdRange = t.match(/(?:入离店|入住|住宿|订单|入店|住店|期间|日期)[^\n]{0,16}?(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?\s*(?:至|到|[-–—~])\s*(?:(\d{1,2})\s*[月\-/.]\s*)?(\d{1,2})\s*日?/);
+    const mdRange =
+      t.match(/(?:入离店|入住|住宿|订单|入店|住店|期间|日期|备注)[^\n]{0,20}?(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?\s*(?:至|到|[-–—~])\s*(?:(\d{1,2})\s*[月\-/.]\s*)?(\d{1,2})\s*日?/) ||
+      (remarkSliceEarly && remarkSliceEarly.match(/(?<!\d)(\d{1,2})\s*[月\-/.]\s*(\d{1,2})\s*日?\s*(?:至|到|[-–—~])\s*(?:(\d{1,2})\s*[月\-/.]\s*)?(\d{1,2})\s*日?(?!\d)/));
     if (mdRange) {
       const m1 = +mdRange[1], d1 = +mdRange[2];
       const m2 = mdRange[3] ? +mdRange[3] : m1;
@@ -920,11 +1019,12 @@ export function extractLodging(text) {
     }
   }
 
-  // 显式晚数提取："共2晚" / "间夜:4" / "住宿天数:3" / "4晚"
+  // 显式晚数提取："共2晚" / "共2天" / "住3天" / "间夜:4" / "住宿天数:3" / "（2晚）" / "2间夜"（避免 \b 在中文邻接时失效）
   const explicitNights =
-    t.match(/(?:共|计|合计|住|入住)\s*(\d{1,2})\s*(?:晚|夜|间夜|房晚)/) ||
-    t.match(/(?:住宿天数|间夜数?|晚数|房晚)[:：]?\s*(\d{1,2})/) ||
-    t.match(/\b(\d{1,2})\s*(?:晚|间夜)\b/);
+    t.match(/(?:共|计|合计|住|入住|住宿|房费)\s*(\d{1,2})\s*(?:晚|夜|间夜|房晚|天|日)/) ||
+    t.match(/(?:住宿天数|间夜数?|晚数|房晚|天数)\s*[:：]?\s*(\d{1,2})/) ||
+    t.match(/(?<!\d)(\d{1,2})\s*(?:晚|间夜|房晚)(?!\d)/) ||
+    (remarkSliceEarly && remarkSliceEarly.match(/(?<!\d)(\d{1,2})\s*(?:天|晚|夜|间夜|房晚)(?!\d)/));
   if (explicitNights) {
     const n = +explicitNights[1];
     if (n >= 1 && n <= 60) nights = n;
@@ -935,26 +1035,53 @@ export function extractLodging(text) {
     if (diff > 0) nights = diff;
   }
 
-  // 写法5：备注无入离店日期时，从税票明细行“*住宿服务* ... [单位] 数量 单价 金额”精确核验推算晚数/间夜数
+  // 写法5：备注无入离店日期时，从税票明细行“品目(含住宿/房费/客房/酒店/代订房) ... 单位(天/晚/间夜/次/日) 数量 单价 金额”提取晚数
   if (!nights) {
-    const qtyRe = /\*\s*(?:住宿服务|旅游服务)[^\n*]*\*[^\n]{0,28}?(?:间夜|房晚|间|晚|天|夜|次)?\s+(\d{1,2})\s+(\d{2,5}(?:\.\d+)?)\s+(\d{2,6}(?:\.\d+)?)/g;
-    for (const m of t.matchAll(qtyRe)) {
-      const qty = +m[1], unitPrice = parseFloat(m[2]), lineAmt = parseFloat(m[3]);
-      if (qty >= 1 && qty <= 45 && unitPrice >= 30 && Math.abs(qty * unitPrice - lineAmt) <= Math.max(2, lineAmt * 0.02)) {
-        nights = qty;
-        break;
+    // 5a) 精确三列核验（支持星号类目与非星号类目，允许规格型号与跨 1 行折行，兼容 “单位 数量 单价 金额” 与 “数量 单位 单价 金额”）
+    const qtyExactPatterns = [
+      /(?:\*\s*(?:住宿服务|住宿费|酒店服务|旅游服务|现代服务)[^\n*]*\*|住宿费|代订住宿|代订房费?|房费|客房费?)[^\n]{0,42}?(?:间夜|房晚|间|晚|天|夜|次|日)?\s+(\d{1,2})(?![.%％\d])\s+(\d{2,5}(?:\.\d+)?)\s+(\d{2,6}(?:\.\d+)?)/g,
+      /(?:\*\s*(?:住宿服务|住宿费|酒店服务|旅游服务|现代服务)[^\n*]*\*|住宿费|代订住宿|代订房费?|房费|客房费?)[\s\S]{0,60}?(?:间夜|房晚|间|晚|天|夜|次|日)\s+(\d{1,2})(?![.%％\d])\s+(\d{2,5}(?:\.\d+)?)\s+(\d{2,6}(?:\.\d+)?)/g,
+      /(?:\*\s*(?:住宿服务|住宿费|酒店服务|旅游服务|现代服务)[^\n*]*\*|住宿费|代订住宿|代订房费?|房费|客房费?)[^\n]{0,42}?\s+(\d{1,2})(?![.%％\d])\s*(?:间夜|房晚|间|晚|天|夜|次|日)\s+(\d{2,5}(?:\.\d+)?)\s+(\d{2,6}(?:\.\d+)?)/g,
+    ];
+    for (const re of qtyExactPatterns) {
+      for (const m of t.matchAll(re)) {
+        const qty = +m[1], unitPrice = parseFloat(m[2]), lineAmt = parseFloat(m[3]);
+        if (qty >= 1 && qty <= 45 && unitPrice >= 30 && Math.abs(qty * unitPrice - lineAmt) <= Math.max(2, lineAmt * 0.03)) {
+          nights = qty;
+          break;
+        }
+      }
+      if (nights) break;
+    }
+    // 5b) 兜底：品目明确含住宿/房费 + 明确单位(天/晚/间夜/房晚/次/日) + 2~30 整数数量（即使单价列被 OCR 漏识）
+    if (!nights) {
+      const unitQtyRe = /(?:\*\s*(?:住宿服务|住宿费|酒店服务|旅游服务)[^\n*]*\*|住宿费|代订住宿|代订房费?|房费|客房费?)[^\n]{0,42}?(?:(?:天|晚|间夜|房晚|次|日)\s+(\d{1,2})(?![.%％\d])|(\d{1,2})(?![.%％\d])\s*(?:天|晚|间夜|房晚|日))/g;
+      for (const m of t.matchAll(unitQtyRe)) {
+        const qty = +(m[1] || m[2]);
+        if (qty >= 2 && qty <= 30) {
+          nights = qty;
+          break;
+        }
       }
     }
   }
 
-  const amount = pickAmount(amounts, ['价税合计', '小写', '合计', '金额']);
-  // 城市提取：优先取价税合计之后的备注栏中实际入住酒店所在城市（避开顶部 OTA 平台异地开票主体），再回退到销售方名称
+  let amount = pickAmount(amounts, ['价税合计', '小写', '合计', '金额']);
+  if (!amount && fn) {
+    const fnAmt = fn.match(/[-_\s¥]([0-9]{2,5}(?:\.\d{1,2})?)\s*(?:元)?(?:\.[a-z0-9]+)?$/i);
+    if (fnAmt) {
+      const v = parseFloat(fnAmt[1]);
+      if (v > 0 && v < 100000) amount = v;
+    }
+  }
+  // 城市提取：优先取价税合计之后的备注栏中实际入住酒店所在城市（避开顶部 OTA 平台异地开票主体），再回退到销售方名称与文件名
   const tailIdx = t.lastIndexOf('价税合计');
   const remarkSlice = tailIdx >= 0 ? t.slice(tailIdx) : '';
   const remarkCities = remarkSlice ? findCities(stripOtaSeller(remarkSlice)).filter((c) => c !== '凯里' || /凯里/.test(hotel)) : [];
   const citySource = stripOtaSeller(cleanT);
   const sellerCities = findCities(citySource).filter((c) => c !== '凯里' || /凯里/.test(hotel));
-  const cities = remarkCities.length ? remarkCities : sellerCities;
+  const fnCities = fn ? findCities(fn).filter((c) => c !== '凯里' || /凯里/.test(hotel)) : [];
+  const cities = remarkCities.length ? remarkCities : (sellerCities.length ? sellerCities : fnCities);
 
   const missing = [];
   if (!amount) missing.push('amount');
@@ -968,6 +1095,7 @@ export function extractLodging(text) {
     checkOut,
     invoiceDate,
     invoiceNo,
+    orderNo,
     nights,
     cities,
     confidence: missing.length === 0 ? 'high' : missing.length === 1 ? 'medium' : 'low',
@@ -1125,11 +1253,11 @@ export function makeBusinessKey(kind, data) {
 }
 
 // ---------- P1-04：按用户指定类别强制执行目标提取器 ----------
-export function extractByKind(kind, text) {
+export function extractByKind(kind, text, fileName = '') {
   if (kind === 'train') return extractTrain(text);
-  if (kind === 'plane') return extractPlane(text);
+  if (kind === 'plane') return extractPlane(text, fileName);
   if (kind === 'ship') return extractShip(text);
-  if (kind === 'lodging') return extractLodging(text);
+  if (kind === 'lodging' || kind === 'lodging-folio') return extractLodging(text, fileName);
   if (kind === 'doc') return extractDoc(text);
   return extractGeneric(text);
 }
@@ -1137,7 +1265,7 @@ export function extractByKind(kind, text) {
 // ---------- 单文件纯文本分析入口 ----------
 export function analyzeText(text, fileName = '') {
   const cls = classify(text, fileName);
-  const data = extractByKind(cls.kind, text);
+  const data = extractByKind(cls.kind, text, fileName);
   const keyInfo = ['train', 'plane', 'ship', 'lodging', 'transport-other', 'invoice-other'].includes(cls.kind)
     ? makeBusinessKeyInfo(cls.kind, data)
     : { key: '', strength: 'none' };

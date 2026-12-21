@@ -21,11 +21,21 @@ export const POLICY_SRC = {
 const A = POLICY_SRC.A;
 const B = POLICY_SRC.B;
 
-// ---------- 职级对照说明（面向高校教职工的通俗指引） ----------
+// ---------- 职级与职称对照说明（严格按 46 号文三档 + 学院财务处确认口径） ----------
+export function normalizeLevelTier(level) {
+  if (level === 'provincial') return 'provincial';
+  if (level === 'prefecture') return 'prefecture';
+  return 'county';
+}
+
 export const LEVEL_GUIDE = {
-  county: '普通教职工、专任教师、辅导员、行政教辅及科级以下人员（含无厅局级职务的高级职称教师）均选此项。',
-  prefecture: '厅局级（州级）及相当职务人员（如学院厅级领导）。',
-  provincial: '省级及相当职务人员。',
+  section: '按 46 号文「县级及以下」标准执行（校内行政管理、教辅及科级及以下人员）。',
+  county: '按 46 号文「县级及以下」标准执行（校领导及正副县处级干部；学院为正县级单位）。',
+  prefecture: '按 46 号文「州级及相当职务」标准执行（厅局级及相当职务人员）。',
+  provincial: '按 46 号文「省级及相当职务」标准执行（省部级及相当职务人员）。',
+  professor: '按 46 号文「县级及以下」标准执行（经学院财务处确认，高校专业技术职称统一执行县级及以下标准）。',
+  assoc_professor: '按 46 号文「县级及以下」标准执行（经学院财务处确认，高校专业技术职称统一执行县级及以下标准）。',
+  lecturer: '按 46 号文「县级及以下」标准执行（讲师、助教及普通专任教师）。',
 };
 
 // ---------- 补助标准 ----------
@@ -62,7 +72,7 @@ export const RULES = {
   kaili: `${A}第二十七条：驻凯里市区的州级党政机关工作人员在凯里市区执行公务的，不报销差旅费（凯里市区主要指大十字街道、洗马河街道、城西街道、西门街道、湾溪街道、白果井街道、开怀街道、鸭塘街道、白午街道所辖区域）。到三棵树镇、黔东南高新技术产业开发区、下司镇所在地执行公务，单位未提供交通工具的，可以凭据报销交通费。`,
   kailiTowns: `${A}第二十八条：出差人员到炉山镇、湾水镇、龙场镇、旁海镇、万潮镇、舟溪镇、凯棠镇、大风洞镇、碧波镇执行公务活动的，按照本办法规定执行。`,
   meeting: `${A}第三十三条：工作人员参加会议、培训，举办单位统一安排食宿的，会议、培训期间执行会议和培训费相关制度。往返会议、培训地点发生的城市间交通费、伙食补助费和市内交通费按照差旅费管理办法规定由所在单位报销。`,
-  homeVisit: `${A}第三十一条：经所在单位批准在出差期间回家省亲办事的，城市间交通费按不高于往返单位与出差目的地的票价报销，超出部分由个人自理；伙食补助费和市内交通费按扣除回家省亲办事的天数和规定标准予以报销。`,
+  homeVisit: `${A}第三十一条（原PDF第9页）：工作人员经所在单位批准在出差期间回家省亲办事的，城市间交通费按不高于往返单位与出差目的地按规定乘坐相应交通工具的票价予以报销，超出部分由个人自理；伙食补助费和市内交通费按扣除回家省亲办事的天数和规定标准予以报销。`,
   overSpend: `${A}第二十四条：未按规定范围和标准开支差旅费的，超支部分由个人自理。`,
   economy: `${A}第八条：有多种交通工具可选择时，应在不影响公务、确保安全的前提下选乘相对经济便捷的交通工具。`,
   invoiceTwoYears: `${B}第四条9：年限在两年之内（含两年）的发票按程序办理报销手续，超过两年的发票原则上不予报销。`,
@@ -86,143 +96,213 @@ export const TRANSPORT_LEVEL = {
   sleeperRule: `${A}第三十四条：乘坐全列软席列车或动车出行，原则上乘坐软座或规定等级席别，但在晚8时至次日晨7时期间乘车时间6小时以上的，或连续乘车超过12小时的，经单位领导批准，可以乘坐软卧或动卧，按照软卧或动卧车票报销。`,
 };
 
-// ---------- 住宿费标准限额（元/人/天）[省级, 州级, 县级及以下] ----------
+// ---------- 住宿费标准限额（元/人·天）[省级, 州级, 县级及以下] ----------
+// 权威来源：《黔东南州州级党政机关差旅费管理办法》（黔东南财行〔2024〕46号，2024-09-25印发）
+// 附件1-1：省外差旅住宿费标准明细表（原PDF第13–16页，附件第1–4页）
+// 附件1-2：省内差旅住宿费标准明细表（原PDF第17页，附件第1页）
+// 注意：平季三档为「省级 / 州级 / 县级及以下人员」；旺季三档原表列头为「部级 / 厅（局）级 / 其他人员」，一一对应。
+export const LODGING_SOURCE_DOC = '黔东南财行〔2024〕46号';
+const TBL_OUT = '附件1-1：黔东南州州级党政机关省外差旅住宿费标准明细表';
+const TBL_IN = '附件1-2：黔东南州州级党政机关省内差旅住宿费标准明细表';
+
+const srcMeta = (isIn, tablePage, entryName) => {
+  const pdfPage = isIn ? 17 : 12 + tablePage;
+  return {
+    sourceDoc: LODGING_SOURCE_DOC,
+    sourceTable: isIn ? TBL_IN : TBL_OUT,
+    tablePage,
+    pdfPage,
+    sourcePage: isIn ? `原PDF第${pdfPage}页（附件1-2）` : `原PDF第${pdfPage}页（附件1-1第${tablePage}页）`,
+    entryName,
+  };
+};
+
+// ranges: [[startMonth, startDay, endMonth, endDay], ...]（闭区间，不跨年；跨年时段如11–2月拆成两段）
 export const LODGING_IN_PROVINCE = [
-  { name: '贵阳市城区（南明区、云岩区、花溪区、乌当区、观山湖区、白云区）', std: [800, 470, 370], match: ['贵阳', '南明', '云岩', '花溪', '乌当', '观山湖', '白云'] },
-  { name: '市（州）党委、政府所在地城区', std: [800, 450, 300], match: ['都匀', '兴义', '遵义', '安顺', '六盘水', '毕节', '铜仁', '凯里'] },
-  { name: '省内其他县市', std: [750, 430, 280], match: [], default: true },
+  {
+    name: '贵阳市城区（南明区、云岩区、花溪区、乌当区、观山湖区、白云区）',
+    std: [800, 470, 370],
+    match: ['贵阳', '南明', '云岩', '花溪', '乌当', '观山湖', '白云'],
+    ...srcMeta(true, 1, '贵阳市城区（包括南明区、云岩区、花溪区、乌当区、观山湖区、白云区）'),
+  },
+  {
+    name: '市（州）党委、政府所在地城区',
+    std: [750, 450, 300], // 原PDF第17页核正：省级为 750（原代码误写为 800）
+    match: ['都匀', '兴义', '遵义', '安顺', '六盘水', '毕节', '铜仁', '凯里'],
+    ...srcMeta(true, 1, '市（州）党委、政府所在地城区'),
+  },
+  {
+    name: '省内其他县市',
+    std: [750, 430, 280],
+    match: [],
+    default: true,
+    ...srcMeta(true, 1, '省内其他县市'),
+  },
 ];
 
 export const LODGING_OUT_PROVINCE = [
-  { province: '北京', areas: [{ name: '北京市', std: [1100, 650, 500], match: ['北京'] }] },
+  { province: '北京', areas: [
+    { name: '北京市', std: [1100, 650, 500], match: ['北京'], ...srcMeta(false, 1, '北京 · 全市') },
+  ] },
   { province: '天津', areas: [
-    { name: '宁河区', std: [600, 350, 320], match: ['宁河'] },
-    { name: '天津市城区及滨海新区等', std: [800, 480, 380], match: ['天津', '滨海', '武清', '宝坻', '静海', '蓟州', '蓟县'], default: true },
+    { name: '宁河区', std: [600, 350, 320], match: ['宁河'], ...srcMeta(false, 1, '天津 · 宁河区') },
+    { name: '天津6个中心城区、滨海新区、东丽/西青/津南/北辰/武清/宝坻/静海/蓟县', std: [800, 480, 380], match: ['天津', '滨海', '武清', '宝坻', '静海', '蓟州', '蓟县', '东丽', '西青', '津南', '北辰', '和平', '河西', '南开', '河北区', '红桥'], default: true, ...srcMeta(false, 1, '天津 · 6个中心城区、滨海新区等') },
   ] },
   { province: '河北', areas: [
-    { name: '石家庄、张家口、秦皇岛、廊坊、承德、保定', std: [800, 450, 350], match: ['石家庄', '张家口', '秦皇岛', '廊坊', '承德', '保定'] },
-    { name: '河北其他地区', std: [800, 450, 310], match: ['唐山', '邯郸', '邢台', '沧州', '衡水'], default: true },
+    { name: '张家口市', std: [800, 450, 350], match: ['张家口'], peak: { label: '7-9月、11-3月', ranges: [[7, 1, 9, 30], [11, 1, 12, 31], [1, 1, 3, 31]], std: [1200, 675, 525] }, ...srcMeta(false, 1, '河北 · 张家口市') },
+    { name: '秦皇岛市', std: [800, 450, 350], match: ['秦皇岛'], peak: { label: '7-8月', ranges: [[7, 1, 8, 31]], std: [1200, 680, 500] }, ...srcMeta(false, 1, '河北 · 秦皇岛市') },
+    { name: '承德市', std: [800, 450, 350], match: ['承德'], peak: { label: '7-9月', ranges: [[7, 1, 9, 30]], std: [1000, 580, 580], note: '原表印数（其他人员旺季580元/人·天）' }, ...srcMeta(false, 1, '河北 · 承德市') },
+    { name: '石家庄、廊坊、保定', std: [800, 450, 350], match: ['石家庄', '廊坊', '保定'], ...srcMeta(false, 1, '河北 · 石家庄市、廊坊市、保定市') },
+    { name: '河北其他地区', std: [800, 450, 310], match: ['唐山', '邯郸', '邢台', '沧州', '衡水'], default: true, ...srcMeta(false, 1, '河北 · 其他地区') },
   ] },
   { province: '山西', areas: [
-    { name: '太原市、大同市、晋城市', std: [800, 480, 350], match: ['太原', '大同', '晋城'] },
-    { name: '临汾市', std: [800, 480, 330], match: ['临汾'] },
-    { name: '阳泉市、长治市、晋中市', std: [800, 480, 310], match: ['阳泉', '长治', '晋中'] },
-    { name: '山西其他地区', std: [800, 400, 240], match: ['运城', '忻州', '朔州', '吕梁'], default: true },
+    { name: '太原市、大同市、晋城市', std: [800, 480, 350], match: ['太原', '大同', '晋城'], ...srcMeta(false, 1, '山西 · 太原市、大同市、晋城市') },
+    { name: '临汾市', std: [800, 480, 330], match: ['临汾'], ...srcMeta(false, 1, '山西 · 临汾市') },
+    { name: '阳泉市、长治市、晋中市', std: [800, 480, 310], match: ['阳泉', '长治', '晋中'], ...srcMeta(false, 1, '山西 · 阳泉市、长治市、晋中市') },
+    { name: '山西其他地区', std: [800, 400, 240], match: ['运城', '忻州', '朔州', '吕梁'], default: true, ...srcMeta(false, 1, '山西 · 其他地区') },
   ] },
   { province: '内蒙古', areas: [
-    { name: '呼和浩特市', std: [800, 460, 350], match: ['呼和浩特'] },
-    { name: '内蒙古其他地区', std: [800, 460, 320], match: ['包头', '鄂尔多斯', '赤峰', '通辽', '呼伦贝尔', '乌海', '巴彦淖尔', '乌兰察布'], default: true },
+    { name: '呼和浩特市', std: [800, 460, 350], match: ['呼和浩特'], ...srcMeta(false, 1, '内蒙古 · 呼和浩特市') },
+    { name: '海拉尔市、满洲里市、阿尔山市', std: [800, 460, 320], match: ['海拉尔', '满洲里', '阿尔山'], peak: { label: '7-9月', ranges: [[7, 1, 9, 30]], std: [1200, 690, 480] }, ...srcMeta(false, 1, '内蒙古 · 海拉尔市、满洲里市、阿尔山市') },
+    { name: '二连浩特市', std: [800, 460, 320], match: ['二连浩特'], peak: { label: '7-9月', ranges: [[7, 1, 9, 30]], std: [1000, 580, 400] }, ...srcMeta(false, 1, '内蒙古 · 二连浩特市') },
+    { name: '额济纳旗', std: [800, 460, 320], match: ['额济纳'], peak: { label: '9-10月', ranges: [[9, 1, 10, 31]], std: [1200, 690, 480] }, ...srcMeta(false, 1, '内蒙古 · 额济纳旗') },
+    { name: '内蒙古其他地区', std: [800, 460, 320], match: ['包头', '鄂尔多斯', '赤峰', '通辽', '呼伦贝尔', '乌海', '巴彦淖尔', '乌兰察布'], default: true, ...srcMeta(false, 1, '内蒙古 · 其他地区') },
   ] },
   { province: '辽宁', areas: [
-    { name: '沈阳市', std: [800, 480, 350], match: ['沈阳'] },
-    { name: '辽宁其他地区', std: [800, 480, 330], match: ['鞍山', '抚顺', '本溪', '丹东', '锦州', '营口', '阜新', '辽阳', '盘锦', '铁岭', '朝阳', '葫芦岛'], default: true },
+    { name: '沈阳市', std: [800, 480, 350], match: ['沈阳'], ...srcMeta(false, 1, '辽宁 · 沈阳市') },
+    { name: '辽宁其他地区', std: [800, 480, 330], match: ['鞍山', '抚顺', '本溪', '丹东', '锦州', '营口', '阜新', '辽阳', '盘锦', '铁岭', '朝阳', '葫芦岛'], default: true, ...srcMeta(false, 1, '辽宁 · 其他地区') },
   ] },
-  { province: '大连', areas: [{ name: '大连市', std: [800, 490, 350], match: ['大连'] }] },
+  { province: '大连', areas: [
+    { name: '大连市', std: [800, 490, 350], match: ['大连'], peak: { label: '7-9月', ranges: [[7, 1, 9, 30]], std: [960, 590, 420] }, ...srcMeta(false, 1, '大连 · 全市') },
+  ] },
   { province: '吉林', areas: [
-    { name: '长春市、吉林市、延边州、长白山', std: [800, 450, 350], match: ['长春', '吉林', '延边', '长白山'] },
-    { name: '吉林其他地区', std: [750, 400, 300], match: ['四平', '辽源', '通化', '白山', '松原', '白城'], default: true },
+    { name: '长春市', std: [800, 450, 350], match: ['长春'], ...srcMeta(false, 1, '吉林 · 长春市') },
+    { name: '吉林市、延边州、长白山管理区', std: [800, 450, 350], match: ['延边', '长白山', '吉林市', '吉林'], peak: { label: '7-9月', ranges: [[7, 1, 9, 30]], std: [960, 540, 420] }, ...srcMeta(false, 1, '吉林 · 吉林市、延边州、长白山管理区') },
+    { name: '吉林其他地区', std: [750, 400, 300], match: ['四平', '辽源', '通化', '白山', '松原', '白城'], default: true, ...srcMeta(false, 1, '吉林 · 其他地区') },
   ] },
   { province: '黑龙江', areas: [
-    { name: '哈尔滨市', std: [800, 450, 350], match: ['哈尔滨'] },
-    { name: '黑龙江其他地区', std: [750, 450, 300], match: ['齐齐哈尔', '牡丹江', '佳木斯', '大庆', '鸡西', '双鸭山', '伊春', '七台河', '鹤岗', '黑河', '绥化', '大兴安岭'], default: true },
+    { name: '哈尔滨市', std: [800, 450, 350], match: ['哈尔滨'], peak: { label: '7-9月', ranges: [[7, 1, 9, 30]], std: [960, 540, 420] }, ...srcMeta(false, 1, '黑龙江 · 哈尔滨市') },
+    { name: '牡丹江市、伊春市、大兴安岭地区、黑河市、佳木斯市', std: [750, 450, 300], match: ['牡丹江', '伊春', '大兴安岭', '黑河', '佳木斯'], peak: { label: '6-8月', ranges: [[6, 1, 8, 31]], std: [900, 540, 360] }, ...srcMeta(false, 1, '黑龙江 · 牡丹江/伊春/大兴安岭/黑河/佳木斯') },
+    { name: '黑龙江其他地区', std: [750, 450, 300], match: ['齐齐哈尔', '大庆', '鸡西', '双鸭山', '七台河', '鹤岗', '绥化'], default: true, ...srcMeta(false, 1, '黑龙江 · 其他地区') },
   ] },
-  { province: '上海', areas: [{ name: '上海市', std: [1100, 600, 500], match: ['上海'] }] },
+  { province: '上海', areas: [
+    { name: '上海市', std: [1100, 600, 500], match: ['上海'], ...srcMeta(false, 1, '上海 · 全市') },
+  ] },
   { province: '江苏', areas: [
-    { name: '南京、苏州、无锡、常州、镇江', std: [900, 490, 380], match: ['南京', '苏州', '无锡', '常州', '镇江', '昆山', '江阴'] },
-    { name: '江苏其他地区', std: [900, 490, 360], match: ['徐州', '南通', '连云港', '淮安', '盐城', '扬州', '泰州', '宿迁'], default: true },
+    { name: '南京、苏州、无锡、常州、镇江', std: [900, 490, 380], match: ['南京', '苏州', '无锡', '常州', '镇江', '昆山', '江阴'], ...srcMeta(false, 2, '江苏 · 南京市、苏州市、无锡市、常州市、镇江市') },
+    { name: '江苏其他地区', std: [900, 490, 360], match: ['徐州', '南通', '连云港', '淮安', '盐城', '扬州', '泰州', '宿迁'], default: true, ...srcMeta(false, 2, '江苏 · 其他地区') },
   ] },
   { province: '浙江', areas: [
-    { name: '杭州市', std: [900, 500, 400], match: ['杭州'] },
-    { name: '浙江其他地区', std: [800, 490, 340], match: ['温州', '嘉兴', '湖州', '绍兴', '金华', '衢州', '舟山', '台州', '丽水', '义乌'], default: true },
+    { name: '杭州市', std: [900, 500, 400], match: ['杭州'], ...srcMeta(false, 2, '浙江 · 杭州市') },
+    { name: '浙江其他地区', std: [800, 490, 340], match: ['温州', '嘉兴', '湖州', '绍兴', '金华', '衢州', '舟山', '台州', '丽水', '义乌'], default: true, ...srcMeta(false, 2, '浙江 · 其他地区') },
   ] },
-  { province: '宁波', areas: [{ name: '宁波市', std: [800, 450, 350], match: ['宁波'] }] },
-  { province: '安徽', areas: [{ name: '安徽省', std: [800, 460, 350], match: ['合肥', '芜湖', '蚌埠', '淮南', '马鞍山', '淮北', '铜陵', '安庆', '黄山', '滁州', '阜阳', '宿州', '六安', '亳州', '池州', '宣城'], default: true }] },
+  { province: '宁波', areas: [
+    { name: '宁波市', std: [800, 450, 350], match: ['宁波'], ...srcMeta(false, 2, '宁波 · 全市') },
+  ] },
+  { province: '安徽', areas: [
+    { name: '安徽省', std: [800, 460, 350], match: ['合肥', '芜湖', '蚌埠', '淮南', '马鞍山', '淮北', '铜陵', '安庆', '黄山', '滁州', '阜阳', '宿州', '六安', '亳州', '池州', '宣城'], default: true, ...srcMeta(false, 2, '安徽 · 全省') },
+  ] },
   { province: '福建', areas: [
-    { name: '福州市、泉州市、平潭', std: [900, 480, 380], match: ['福州', '泉州', '平潭'] },
-    { name: '福建其他地区', std: [900, 480, 350], match: ['莆田', '三明', '漳州', '南平', '龙岩', '宁德'], default: true },
+    { name: '福州市、泉州市、平潭综合实验区', std: [900, 480, 380], match: ['福州', '泉州', '平潭'], ...srcMeta(false, 2, '福建 · 福州市、泉州市、平潭综合实验区') },
+    { name: '福建其他地区', std: [900, 480, 350], match: ['莆田', '三明', '漳州', '南平', '龙岩', '宁德'], default: true, ...srcMeta(false, 2, '福建 · 其他地区') },
   ] },
-  { province: '厦门', areas: [{ name: '厦门市', std: [900, 500, 400], match: ['厦门'] }] },
-  { province: '江西', areas: [{ name: '江西省', std: [800, 470, 350], match: ['南昌', '景德镇', '萍乡', '九江', '新余', '鹰潭', '赣州', '吉安', '宜春', '抚州', '上饶'], default: true }] },
+  { province: '厦门', areas: [
+    { name: '厦门市', std: [900, 500, 400], match: ['厦门'], ...srcMeta(false, 2, '厦门 · 全市') },
+  ] },
+  { province: '江西', areas: [
+    { name: '江西省', std: [800, 470, 350], match: ['南昌', '景德镇', '萍乡', '九江', '新余', '鹰潭', '赣州', '吉安', '宜春', '抚州', '上饶'], default: true, ...srcMeta(false, 2, '江西 · 全省') },
+  ] },
   { province: '山东', areas: [
-    { name: '济南、淄博、枣庄、东营、烟台、潍坊、济宁、泰安、威海、日照', std: [800, 480, 380], match: ['济南', '淄博', '枣庄', '东营', '烟台', '潍坊', '济宁', '泰安', '威海', '日照', '曲阜'] },
-    { name: '山东其他地区', std: [800, 460, 360], match: ['临沂', '德州', '聊城', '滨州', '菏泽'], default: true },
+    { name: '烟台市、威海市、日照市', std: [800, 480, 380], match: ['烟台', '威海', '日照'], peak: { label: '7-9月', ranges: [[7, 1, 9, 30]], std: [960, 570, 450] }, ...srcMeta(false, 2, '山东 · 烟台市、威海市、日照市') },
+    { name: '济南、淄博、枣庄、东营、潍坊、济宁、泰安', std: [800, 480, 380], match: ['济南', '淄博', '枣庄', '东营', '潍坊', '济宁', '泰安', '曲阜'], ...srcMeta(false, 2, '山东 · 济南/淄博/枣庄/东营/潍坊/济宁/泰安') },
+    { name: '山东其他地区', std: [800, 460, 360], match: ['临沂', '德州', '聊城', '滨州', '菏泽'], default: true, ...srcMeta(false, 2, '山东 · 其他地区') },
   ] },
-  { province: '青岛', areas: [{ name: '青岛市', std: [800, 490, 380], match: ['青岛'] }] },
+  { province: '青岛', areas: [
+    { name: '青岛市', std: [800, 490, 380], match: ['青岛'], peak: { label: '7-9月', ranges: [[7, 1, 9, 30]], std: [960, 590, 450] }, ...srcMeta(false, 2, '青岛 · 全市') },
+  ] },
   { province: '河南', areas: [
-    { name: '郑州市', std: [900, 480, 380], match: ['郑州'] },
-    { name: '河南其他地区', std: [800, 480, 330], match: ['开封', '洛阳', '平顶山', '安阳', '鹤壁', '新乡', '焦作', '濮阳', '许昌', '漯河', '三门峡', '南阳', '商丘', '信阳', '周口', '驻马店', '济源'], default: true },
+    { name: '郑州市', std: [900, 480, 380], match: ['郑州'], ...srcMeta(false, 2, '河南 · 郑州市') },
+    { name: '洛阳市', std: [800, 480, 330], match: ['洛阳'], peak: { label: '4-5月上旬（4月1日-5月10日）', ranges: [[4, 1, 5, 10]], std: [1200, 720, 500] }, ...srcMeta(false, 2, '河南 · 洛阳市') },
+    { name: '河南其他地区', std: [800, 480, 330], match: ['开封', '平顶山', '安阳', '鹤壁', '新乡', '焦作', '濮阳', '许昌', '漯河', '三门峡', '南阳', '商丘', '信阳', '周口', '驻马店', '济源'], default: true, ...srcMeta(false, 2, '河南 · 其他地区') },
   ] },
   { province: '湖北', areas: [
-    { name: '武汉市', std: [800, 480, 350], match: ['武汉'] },
-    { name: '湖北其他地区', std: [800, 480, 320], match: ['黄石', '十堰', '宜昌', '襄阳', '鄂州', '荆门', '孝感', '荆州', '黄冈', '咸宁', '随州', '恩施'], default: true },
+    { name: '武汉市', std: [800, 480, 350], match: ['武汉'], ...srcMeta(false, 2, '湖北 · 武汉市') },
+    { name: '湖北其他地区', std: [800, 480, 320], match: ['黄石', '十堰', '宜昌', '襄阳', '鄂州', '荆门', '孝感', '荆州', '黄冈', '咸宁', '随州', '恩施'], default: true, ...srcMeta(false, 2, '湖北 · 其他地区') },
   ] },
   { province: '湖南', areas: [
-    { name: '长沙市', std: [800, 450, 350], match: ['长沙'] },
-    { name: '湖南其他地区', std: [800, 450, 330], match: ['株洲', '湘潭', '衡阳', '邵阳', '岳阳', '常德', '张家界', '益阳', '郴州', '永州', '怀化', '娄底', '湘西'], default: true },
+    { name: '长沙市', std: [800, 450, 350], match: ['长沙'], ...srcMeta(false, 2, '湖南 · 长沙市') },
+    { name: '湖南其他地区', std: [800, 450, 330], match: ['株洲', '湘潭', '衡阳', '邵阳', '岳阳', '常德', '张家界', '益阳', '郴州', '永州', '怀化', '娄底', '湘西'], default: true, ...srcMeta(false, 2, '湖南 · 其他地区') },
   ] },
   { province: '广东', areas: [
-    { name: '广州、珠海、佛山、东莞、中山、江门', std: [900, 550, 450], match: ['广州', '珠海', '佛山', '东莞', '中山', '江门'] },
-    { name: '广东其他地区', std: [850, 530, 420], match: ['韶关', '汕头', '湛江', '茂名', '肇庆', '惠州', '梅州', '汕尾', '河源', '阳江', '清远', '潮州', '揭阳', '云浮'], default: true },
+    { name: '广州、珠海、佛山、东莞、中山、江门', std: [900, 550, 450], match: ['广州', '珠海', '佛山', '东莞', '中山', '江门'], ...srcMeta(false, 2, '广东 · 广州市、珠海市、佛山市、东莞市、中山市、江门市') },
+    { name: '广东其他地区', std: [850, 530, 420], match: ['韶关', '汕头', '湛江', '茂名', '肇庆', '惠州', '梅州', '汕尾', '河源', '阳江', '清远', '潮州', '揭阳', '云浮'], default: true, ...srcMeta(false, 2, '广东 · 其他地区') },
   ] },
-  { province: '深圳', areas: [{ name: '深圳市', std: [900, 550, 450], match: ['深圳'] }] },
+  { province: '深圳', areas: [
+    { name: '深圳市', std: [900, 550, 450], match: ['深圳'], ...srcMeta(false, 2, '深圳 · 全市') },
+  ] },
   { province: '广西', areas: [
-    { name: '南宁市', std: [800, 470, 350], match: ['南宁'] },
-    { name: '广西其他地区', std: [800, 470, 330], match: ['柳州', '桂林', '梧州', '北海', '防城港', '钦州', '贵港', '玉林', '百色', '贺州', '河池', '来宾', '崇左'], default: true },
+    { name: '南宁市', std: [800, 470, 350], match: ['南宁'], ...srcMeta(false, 3, '广西 · 南宁市') },
+    { name: '桂林市、北海市', std: [800, 470, 330], match: ['桂林', '北海'], peak: { label: '1-2月、7-9月', ranges: [[1, 1, 2, 29], [7, 1, 9, 30]], std: [1040, 610, 430] }, ...srcMeta(false, 3, '广西 · 桂林市、北海市') },
+    { name: '广西其他地区', std: [800, 470, 330], match: ['柳州', '梧州', '防城港', '钦州', '贵港', '玉林', '百色', '贺州', '河池', '来宾', '崇左'], default: true, ...srcMeta(false, 3, '广西 · 其他地区') },
   ] },
   { province: '海南', areas: [
-    { name: '三亚市', std: [1000, 600, 400], match: ['三亚'] },
-    { name: '海口市及海南其他市县', std: [800, 500, 350], match: ['海口', '三沙', '儋州', '澄迈', '五指山', '文昌', '琼海', '万宁', '东方', '定安', '屯昌', '临高', '白沙', '昌江', '乐东', '陵水', '保亭', '琼中', '洋浦'], default: true },
+    { name: '三亚市', std: [1000, 600, 400], match: ['三亚', '海棠区', '吉阳区', '天涯区', '崖州区'], peak: { label: '10-4月', ranges: [[10, 1, 12, 31], [1, 1, 4, 30]], std: [1200, 720, 480] }, ...srcMeta(false, 3, '海南 · 三亚市') },
+    { name: '海口市、文昌市、澄迈县', std: [800, 500, 350], match: ['海口', '美兰', '秀英', '琼山', '海口龙华', '文昌', '澄迈'], peak: { label: '11-2月', ranges: [[11, 1, 12, 31], [1, 1, 2, 29]], std: [1040, 650, 450] }, ...srcMeta(false, 3, '海南 · 海口市、文昌市、澄迈县') },
+    { name: '琼海市、万宁市、陵水县、保亭县', std: [800, 500, 350], match: ['琼海', '万宁', '陵水', '保亭'], peak: { label: '11-3月', ranges: [[11, 1, 12, 31], [1, 1, 3, 31]], std: [1040, 650, 450] }, ...srcMeta(false, 3, '海南 · 琼海市、万宁市、陵水县、保亭县') },
+    { name: '海南其他市县及洋浦开发区', std: [800, 500, 350], match: ['三沙', '儋州', '五指山', '东方', '定安', '屯昌', '临高', '白沙', '昌江', '乐东', '琼中', '洋浦'], default: true, ...srcMeta(false, 3, '海南 · 三沙/儋州/五指山等其他市县及洋浦开发区') },
   ] },
   { province: '重庆', areas: [
-    { name: '重庆主城区', std: [800, 480, 370], match: ['重庆', '渝中', '江北', '南岸', '沙坪坝', '九龙坡', '大渡口', '渝北', '巴南', '北碚', '两江'], default: true },
-    { name: '重庆其他区县', std: [770, 450, 300], match: ['万州', '涪陵', '黔江', '长寿', '江津', '合川', '永川', '南川', '璧山', '铜梁', '潼南', '荣昌', '开州', '梁平', '武隆'] },
+    { name: '重庆9个中心城区、北部新区', std: [800, 480, 370], match: ['重庆', '渝中', '江北', '南岸', '沙坪坝', '九龙坡', '大渡口', '渝北', '巴南', '北碚', '两江', '北部新区'], default: true, ...srcMeta(false, 3, '重庆 · 9个中心城区、北部新区') },
+    { name: '重庆其他区县', std: [770, 450, 300], match: ['万州', '涪陵', '黔江', '长寿', '江津', '合川', '永川', '南川', '璧山', '铜梁', '潼南', '荣昌', '开州', '梁平', '武隆'], ...srcMeta(false, 3, '重庆 · 其他地区') },
   ] },
   { province: '四川', areas: [
-    { name: '成都市', std: [900, 470, 370], match: ['成都'] },
-    { name: '阿坝州、甘孜州', std: [800, 430, 330], match: ['阿坝', '甘孜'] },
-    { name: '绵阳市、乐山市、雅安市', std: [800, 430, 320], match: ['绵阳', '乐山', '雅安'] },
-    { name: '宜宾市', std: [800, 430, 300], match: ['宜宾'] },
-    { name: '凉山州', std: [750, 430, 330], match: ['凉山', '西昌'] },
-    { name: '德阳市、遂宁市、巴中市', std: [750, 430, 310], match: ['德阳', '遂宁', '巴中'] },
-    { name: '四川其他地区', std: [750, 430, 300], match: ['自贡', '攀枝花', '泸州', '广元', '内江', '南充', '眉山', '广安', '达州', '资阳'], default: true },
+    { name: '成都市', std: [900, 470, 370], match: ['成都'], ...srcMeta(false, 3, '四川 · 成都市') },
+    { name: '阿坝州、甘孜州', std: [800, 430, 330], match: ['阿坝', '甘孜'], ...srcMeta(false, 3, '四川 · 阿坝州、甘孜州') },
+    { name: '绵阳市、乐山市、雅安市', std: [800, 430, 320], match: ['绵阳', '乐山', '雅安'], ...srcMeta(false, 3, '四川 · 绵阳市、乐山市、雅安市') },
+    { name: '宜宾市', std: [800, 430, 300], match: ['宜宾'], ...srcMeta(false, 3, '四川 · 宜宾市') },
+    { name: '凉山州', std: [750, 430, 330], match: ['凉山', '西昌'], ...srcMeta(false, 3, '四川 · 凉山州') },
+    { name: '德阳市、遂宁市、巴中市', std: [750, 430, 310], match: ['德阳', '遂宁', '巴中'], ...srcMeta(false, 3, '四川 · 德阳市、遂宁市、巴中市') },
+    { name: '四川其他地区', std: [750, 430, 300], match: ['自贡', '攀枝花', '泸州', '广元', '内江', '南充', '眉山', '广安', '达州', '资阳'], default: true, ...srcMeta(false, 3, '四川 · 其他地区') },
   ] },
   { province: '云南', areas: [
-    { name: '昆明、大理、丽江、迪庆、西双版纳', std: [900, 480, 380], match: ['昆明', '大理', '丽江', '迪庆', '香格里拉', '西双版纳', '景洪'] },
-    { name: '云南其他地区', std: [900, 480, 330], match: ['曲靖', '玉溪', '保山', '昭通', '普洱', '临沧', '楚雄', '红河', '文山', '德宏', '怒江'], default: true },
+    { name: '昆明、大理、丽江、迪庆、西双版纳', std: [900, 480, 380], match: ['昆明', '大理', '丽江', '迪庆', '香格里拉', '西双版纳', '景洪'], ...srcMeta(false, 3, '云南 · 昆明市、大理州、丽江市、迪庆州、西双版纳州') },
+    { name: '云南其他地区', std: [900, 480, 330], match: ['曲靖', '玉溪', '保山', '昭通', '普洱', '临沧', '楚雄', '红河', '文山', '德宏', '怒江'], default: true, ...srcMeta(false, 3, '云南 · 其他地区') },
   ] },
   { province: '西藏', areas: [
-    { name: '拉萨市', std: [800, 500, 350], match: ['拉萨'] },
-    { name: '西藏其他地区', std: [500, 400, 300], match: ['日喀则', '昌都', '林芝', '山南', '那曲', '阿里'], default: true },
+    { name: '拉萨市', std: [800, 500, 350], match: ['拉萨'], peak: { label: '6-9月', ranges: [[6, 1, 9, 30]], std: [1200, 750, 530] }, ...srcMeta(false, 3, '西藏 · 拉萨市') },
+    { name: '西藏其他地区', std: [500, 400, 300], match: ['日喀则', '昌都', '林芝', '山南', '那曲', '阿里'], peak: { label: '6-9月', ranges: [[6, 1, 9, 30]], std: [800, 500, 350] }, default: true, ...srcMeta(false, 3, '西藏 · 其他地区') },
   ] },
   { province: '陕西', areas: [
-    { name: '西安市', std: [800, 460, 350], match: ['西安'] },
-    { name: '榆林市、延安市', std: [680, 350, 300], match: ['榆林', '延安'] },
-    { name: '杨凌区', std: [680, 320, 260], match: ['杨凌'] },
-    { name: '咸阳市、宝鸡市', std: [600, 320, 260], match: ['咸阳', '宝鸡'] },
-    { name: '渭南市、韩城市', std: [600, 300, 260], match: ['渭南', '韩城'] },
-    { name: '陕西其他地区', std: [600, 300, 230], match: ['铜川', '汉中', '安康', '商洛'], default: true },
+    { name: '西安市', std: [800, 460, 350], match: ['西安'], ...srcMeta(false, 4, '陕西 · 西安市') },
+    { name: '榆林市、延安市', std: [680, 350, 300], match: ['榆林', '延安'], ...srcMeta(false, 4, '陕西 · 榆林市、延安市') },
+    { name: '杨凌区', std: [680, 320, 260], match: ['杨凌'], ...srcMeta(false, 4, '陕西 · 杨凌区') },
+    { name: '咸阳市、宝鸡市', std: [600, 320, 260], match: ['咸阳', '宝鸡'], ...srcMeta(false, 4, '陕西 · 咸阳市、宝鸡市') },
+    { name: '渭南市、韩城市', std: [600, 300, 260], match: ['渭南', '韩城'], ...srcMeta(false, 4, '陕西 · 渭南市、韩城市') },
+    { name: '陕西其他地区', std: [600, 300, 230], match: ['铜川', '汉中', '安康', '商洛'], default: true, ...srcMeta(false, 4, '陕西 · 其他地区') },
   ] },
   { province: '甘肃', areas: [
-    { name: '兰州市', std: [800, 470, 350], match: ['兰州'] },
-    { name: '甘肃其他地区', std: [700, 450, 310], match: ['嘉峪关', '金昌', '白银', '天水', '武威', '张掖', '平凉', '酒泉', '敦煌', '庆阳', '定西', '陇南', '临夏', '甘南'], default: true },
+    { name: '兰州市', std: [800, 470, 350], match: ['兰州'], ...srcMeta(false, 4, '甘肃 · 兰州市') },
+    { name: '甘肃其他地区', std: [700, 450, 310], match: ['嘉峪关', '金昌', '白银', '天水', '武威', '张掖', '平凉', '酒泉', '敦煌', '庆阳', '定西', '陇南', '临夏', '甘南'], default: true, ...srcMeta(false, 4, '甘肃 · 其他地区') },
   ] },
   { province: '青海', areas: [
-    { name: '西宁市', std: [800, 500, 350], match: ['西宁'] },
-    { name: '玉树州、果洛州', std: [600, 350, 300], match: ['玉树', '果洛'] },
-    { name: '海北州、黄南州', std: [600, 350, 250], match: ['海北', '黄南'] },
-    { name: '海东市、海南州', std: [600, 300, 250], match: ['海东', '海南州'] },
-    { name: '海西州', std: [600, 300, 200], match: ['海西', '格尔木', '德令哈'], default: true },
+    { name: '西宁市', std: [800, 500, 350], match: ['西宁'], peak: { label: '6-9月', ranges: [[6, 1, 9, 30]], std: [1200, 750, 530] }, ...srcMeta(false, 4, '青海 · 西宁市') },
+    { name: '玉树州', std: [600, 350, 300], match: ['玉树'], peak: { label: '5-9月', ranges: [[5, 1, 9, 30]], std: [900, 525, 450] }, ...srcMeta(false, 4, '青海 · 玉树州') },
+    { name: '果洛州', std: [600, 350, 300], match: ['果洛'], note: '原表旺季地区仅列玉树州，未列果洛州', ...srcMeta(false, 4, '青海 · 果洛州') },
+    { name: '海北州、黄南州', std: [600, 350, 250], match: ['海北', '黄南'], peak: { label: '5-9月', ranges: [[5, 1, 9, 30]], std: [900, 525, 375] }, ...srcMeta(false, 4, '青海 · 海北州、黄南州') },
+    { name: '海东市、海南州', std: [600, 300, 250], match: ['海东', '海南州'], peak: { label: '5-9月', ranges: [[5, 1, 9, 30]], std: [900, 450, 375] }, ...srcMeta(false, 4, '青海 · 海东市、海南州') },
+    { name: '海西州', std: [600, 300, 200], match: ['海西', '格尔木', '德令哈'], peak: { label: '5-9月', ranges: [[5, 1, 9, 30]], std: [900, 450, 300] }, default: true, ...srcMeta(false, 4, '青海 · 海西州') },
   ] },
   { province: '宁夏', areas: [
-    { name: '银川市', std: [800, 470, 350], match: ['银川'] },
-    { name: '宁夏其他地区', std: [800, 430, 330], match: ['石嘴山', '吴忠', '固原', '中卫'], default: true },
+    { name: '银川市', std: [800, 470, 350], match: ['银川'], ...srcMeta(false, 4, '宁夏 · 银川市') },
+    { name: '宁夏其他地区', std: [800, 430, 330], match: ['石嘴山', '吴忠', '固原', '中卫'], default: true, ...srcMeta(false, 4, '宁夏 · 其他地区') },
   ] },
   { province: '新疆', areas: [
-    { name: '乌鲁木齐市', std: [800, 480, 350], match: ['乌鲁木齐'] },
-    { name: '石河子、克拉玛依、昌吉、伊犁、阿勒泰、博州、吐鲁番、哈密、巴州、和田、克州', std: [800, 480, 340], match: ['石河子', '克拉玛依', '昌吉', '伊犁', '伊宁', '阿勒泰', '博州', '吐鲁番', '哈密', '巴州', '库尔勒', '和田', '克州'] },
-    { name: '喀什地区', std: [780, 480, 300], match: ['喀什'] },
-    { name: '阿克苏地区', std: [700, 450, 300], match: ['阿克苏'] },
-    { name: '塔城地区', std: [700, 400, 300], match: ['塔城'], default: true },
+    { name: '乌鲁木齐市', std: [800, 480, 350], match: ['乌鲁木齐'], ...srcMeta(false, 4, '新疆 · 乌鲁木齐市') },
+    { name: '克州', std: [800, 480, 320], match: ['克州', '克孜勒苏', '阿图什'], ...srcMeta(false, 4, '新疆 · 克州') }, // 原PDF第16页核正：克州单列 800/480/320
+    { name: '石河子、克拉玛依、昌吉、伊犁、阿勒泰、博州、吐鲁番、哈密、巴州、和田', std: [800, 480, 340], match: ['石河子', '克拉玛依', '昌吉', '伊犁', '伊宁', '阿勒泰', '博州', '吐鲁番', '哈密', '巴州', '库尔勒', '和田'], ...srcMeta(false, 4, '新疆 · 石河子/克拉玛依/昌吉/伊犁/阿勒泰/博州/吐鲁番/哈密/巴州/和田') },
+    { name: '喀什地区', std: [780, 480, 300], match: ['喀什'], ...srcMeta(false, 4, '新疆 · 喀什地区') },
+    { name: '阿克苏地区', std: [700, 450, 300], match: ['阿克苏'], ...srcMeta(false, 4, '新疆 · 阿克苏地区') },
+    { name: '塔城地区', std: [700, 400, 300], match: ['塔城'], default: true, ...srcMeta(false, 4, '新疆 · 塔城地区') },
   ] },
 ];
 
@@ -370,57 +450,79 @@ export function formatDestinationName(raw) {
   return s;
 }
 
-// 内部：在指定省外条目内匹配具体子区域
-function resolveOutProvinceEntry(entry, d) {
-  if (!entry) return null;
-  let area = entry.areas.find((a) => !a.default && (a.match || []).some((m) => d.includes(m)));
-  if (!area) area = entry.areas.find((a) => (a.match || []).some((m) => d.includes(m)));
-  if (!area) area = entry.areas.find((a) => a.default) || entry.areas[0];
+// 内部：统一附加 46 号文权威溯源字段
+function buildLocResult(base, area) {
   return {
-    scope: 'outProvince',
-    province: entry.province,
-    areaName: area ? area.name : entry.province,
-    lodging: area ? area.std : null,
-    inState: false,
+    ...base,
+    lodging: area ? area.std : (base.lodging || null),
+    peak: area?.peak || null,
+    note: area?.note || area?.peak?.note || '',
+    sourceDoc: area?.sourceDoc || LODGING_SOURCE_DOC,
+    sourceTable: area?.sourceTable || '',
+    tablePage: area?.tablePage ?? null,
+    pdfPage: area?.pdfPage ?? null,
+    sourcePage: area?.sourcePage || '',
+    entryName: area?.entryName || base.areaName || '',
   };
 }
 
-// 内部：解析贵州省/黔东南州内的区域
+// 内部：在指定省外条目内匹配具体子区域（剥离省名避免“吉林省四平市”误撞“吉林市”）
+function resolveOutProvinceEntry(entry, d) {
+  if (!entry) return null;
+  const provStripRe = new RegExp(`^${entry.province}(?:省|市|壮族自治区|回族自治区|维吾尔自治区|自治区)?`);
+  const dNoProv = d.replace(provStripRe, '').trim();
+  const target = dNoProv || d;
+  let area = entry.areas.find((a) => !a.default && (a.match || []).some((m) => target.includes(m)));
+  if (!area) area = entry.areas.find((a) => !a.default && (a.match || []).some((m) => m !== entry.province && d.includes(m)));
+  if (!area) area = entry.areas.find((a) => a.default) || entry.areas[0];
+  return buildLocResult({
+    scope: 'outProvince',
+    province: entry.province,
+    areaName: area ? area.name : entry.province,
+    inState: false,
+  }, area);
+}
+
+// 内部：解析贵州省/黔东南州内的区域（全部携带附件1-2 原PDF第17页溯源）
 function resolveGuizhou(d) {
+  const gyArea = LODGING_IN_PROVINCE[0];
+  const cityArea = LODGING_IN_PROVINCE[1]; // 原PDF第17页核正：[750, 450, 300]
+  const countyArea = LODGING_IN_PROVINCE[2]; // [750, 430, 280]
+
   // 1) 凯里市区/近郊/乡镇规则
   if (d.includes('凯里')) {
     const hit = KAILI_CITY.find((s) => d.includes(s));
     const near = KAILI_TOWN_NEAR.find((s) => d.includes(s));
     const town = KAILI_TOWNS.find((s) => d.includes(s));
-    if (hit) return { scope: 'kailiCity', province: '贵州', areaName: `凯里市区（${hit}）`, lodging: [800, 450, 300], inState: true };
-    if (near) return { scope: 'kailiNear', province: '贵州', areaName: `凯里市${near}`, lodging: [800, 450, 300], inState: true };
-    if (town) return { scope: 'inState', province: '贵州', areaName: `凯里市${town}镇`, lodging: [800, 450, 300], inState: true };
+    if (hit) return buildLocResult({ scope: 'kailiCity', province: '贵州', areaName: `凯里市区（${hit}）`, inState: true }, cityArea);
+    if (near) return buildLocResult({ scope: 'kailiNear', province: '贵州', areaName: `凯里市${near}`, inState: true }, cityArea);
+    if (town) return buildLocResult({ scope: 'inState', province: '贵州', areaName: `凯里市${town}镇`, inState: true }, cityArea);
     if (/凯里(市)?$/.test(d) || d.includes('黔东南') || d.includes('州内')) {
-      return { scope: 'inState', province: '贵州', areaName: '黔东南州（凯里市）', lodging: [800, 450, 300], inState: true };
+      return buildLocResult({ scope: 'inState', province: '贵州', areaName: '黔东南州（凯里市）', inState: true }, cityArea);
     }
   }
 
   // 2) 显式黔东南州前缀
   if (QDN_ALIAS.some((a) => d.includes(a))) {
     const county = QDN_COUNTIES.find((c) => c !== '凯里' && d.includes(c));
-    if (county) return { scope: 'inState', province: '贵州', areaName: `${county}（黔东南州）`, lodging: [750, 430, 280], inState: true };
-    return { scope: 'inState', province: '贵州', areaName: '黔东南州', lodging: [800, 450, 300], inState: true };
+    if (county) return buildLocResult({ scope: 'inState', province: '贵州', areaName: `${county}（黔东南州）`, inState: true }, countyArea);
+    return buildLocResult({ scope: 'inState', province: '贵州', areaName: '黔东南州', inState: true }, cityArea);
   }
 
   // 3) 贵州省内市州（贵阳、遵义、安顺、六盘水、毕节、铜仁、都匀、兴义、黔南、黔西南）
   const gzCity = GUIZHOU_CITIES.find((c) => d.includes(c));
   if (gzCity) {
-    if (gzCity === '贵阳') return { scope: 'inProvince', province: '贵州', areaName: '贵阳市城区', lodging: [800, 470, 370], inState: false };
-    return { scope: 'inProvince', province: '贵州', areaName: `${gzCity}（市州所在地城区）`, lodging: [800, 450, 300], inState: false };
+    if (gzCity === '贵阳') return buildLocResult({ scope: 'inProvince', province: '贵州', areaName: '贵阳市城区', inState: false }, gyArea);
+    return buildLocResult({ scope: 'inProvince', province: '贵州', areaName: `${gzCity}（市州所在地城区）`, inState: false }, cityArea);
   }
   if (d.includes('贵州') && GUIZHOU_DISTRICTS_GY.some((dist) => d.includes(dist))) {
-    return { scope: 'inProvince', province: '贵州', areaName: '贵阳市城区', lodging: [800, 470, 370], inState: false };
+    return buildLocResult({ scope: 'inProvince', province: '贵州', areaName: '贵阳市城区', inState: false }, gyArea);
   }
 
   // 4) 黔东南州县（注意避开“台江区”等外省市辖区重名）
   const qdnCounty = QDN_COUNTIES.find((c) => c !== '凯里' && d.includes(c) && !d.includes(`${c}区`));
   if (qdnCounty) {
-    return { scope: 'inState', province: '贵州', areaName: `${qdnCounty}（黔东南州）`, lodging: [750, 430, 280], inState: true };
+    return buildLocResult({ scope: 'inState', province: '贵州', areaName: `${qdnCounty}（黔东南州）`, inState: true }, countyArea);
   }
 
   // 5) 贵州省其他县市（避开“金沙江”“金沙遗址”等道路/景点名误判）
@@ -432,21 +534,30 @@ function resolveGuizhou(d) {
     return true;
   });
   if (gzCounty) {
-    return { scope: 'inProvince', province: '贵州', areaName: `${gzCounty}（省内其他县市）`, lodging: [750, 430, 280], inState: false };
+    return buildLocResult({ scope: 'inProvince', province: '贵州', areaName: `${gzCounty}（省内其他县市）`, inState: false }, countyArea);
   }
 
   if (d.includes('贵州') || d.includes('省内')) {
-    return { scope: 'inProvince', province: '贵州', areaName: '贵州省内其他县市', lodging: [750, 430, 280], inState: false };
+    return buildLocResult({ scope: 'inProvince', province: '贵州', areaName: '贵州省内其他县市', inState: false }, countyArea);
   }
   return null;
 }
 
 /**
- * 基于“省/直辖市 → 地级市/计划单列市 → 县区（上下文消歧）”三级优先级精准判定目的地（彻底修复 D-02）
+ * 基于“省/直辖市 → 地级市/计划单列市 → 县区（上下文消歧）→ 机场枢纽兜底”精准判定目的地（D-02 + 46号文页码溯源）
  */
 export function locate(destination) {
   const d = (destination || '').replace(/\s+/g, '');
-  if (!d) return { scope: 'unknown', province: '', areaName: '', lodging: null, inState: null };
+  if (!d) return { scope: 'unknown', province: '', areaName: '', lodging: null, peak: null, sourceDoc: LODGING_SOURCE_DOC, sourcePage: '', pdfPage: null, inState: null };
+
+  // 优先级 0：显式与区县重名的机场名优先映射（如“咸阳国际机场→西安”“广州白云机场→广州”“重庆江北机场→重庆”）
+  if (/机场|航站楼/.test(d)) {
+    for (const [hub, city] of SORTED_HUB_ENTRIES) {
+      if (d.includes(hub) && /机场/.test(hub)) {
+        return locate(city);
+      }
+    }
+  }
 
   // 优先级 1：显式贵州/黔东南/凯里前缀 → 严格在贵州规则内判定
   if (d.includes('贵州') || QDN_ALIAS.some((a) => d.includes(a)) || d.includes('凯里')) {
@@ -461,7 +572,7 @@ export function locate(destination) {
     return d.includes(p);
   });
   if (explicitProv) {
-    // 特别处理计划单列市（如“广东省深圳市”→深圳，“福建省厦门市”→厦门，“山东省青岛市”→青岛，“辽宁省大连市”→大连，“浙江省宁波市”→宁波）
+    // 特别处理计划单列市（深圳/厦门/青岛/大连/宁波）
     for (const planCity of ['深圳', '厦门', '青岛', '大连', '宁波']) {
       if (d.includes(planCity)) {
         return resolveOutProvinceEntry(LODGING_OUT_PROVINCE.find((e) => e.province === planCity), d);
@@ -469,10 +580,10 @@ export function locate(destination) {
     }
     const entry = LODGING_OUT_PROVINCE.find((e) => e.province === explicitProv);
     if (entry) return resolveOutProvinceEntry(entry, d);
-    return { scope: 'outProvince', province: explicitProv, areaName: explicitProv, lodging: null, inState: false };
+    return { scope: 'outProvince', province: explicitProv, areaName: explicitProv, lodging: null, peak: null, sourceDoc: LODGING_SOURCE_DOC, sourcePage: '', pdfPage: null, inState: false };
   }
 
-  // 优先级 3：无省份前缀时，先比对所有“地级市/直辖市/计划单列市”（按在文本中出现的最早位置裁决，彻底消除“福州市台江区”“成都市金沙遗址”“南京市江口”被贵州县名抢占）
+  // 优先级 3：无省份前缀时，先比对所有“地级市/直辖市/计划单列市”（按在文本中出现的最早位置裁决）
   const cityHits = [];
   for (const c of GUIZHOU_CITIES) {
     const pos = d.indexOf(c);
@@ -498,7 +609,202 @@ export function locate(destination) {
   const gzFallback = resolveGuizhou(d);
   if (gzFallback) return gzFallback;
 
-  return { scope: 'unknown', province: '', areaName: d, lodging: null, inState: null };
+  // 优先级 5：常见枢纽/机场名兜底（如单独输入“美兰机场”“凤凰机场”“龙洞堡”）
+  const mappedHub = extractCleanCity(d);
+  if (mappedHub && mappedHub !== d) {
+    const hubLoc = locate(mappedHub);
+    if (hubLoc.scope !== 'unknown') return hubLoc;
+  }
+
+  return { scope: 'unknown', province: '', areaName: d, lodging: null, peak: null, sourceDoc: LODGING_SOURCE_DOC, sourcePage: '', pdfPage: null, inState: null };
+}
+
+// ---------- 46 号文淡/旺季判定、逐晚拆算与速查 API ----------
+
+/**
+ * 判断某具体日期 ISO（YYYY-MM-DD）是否落在旺季区间内
+ * 支持跨年区间（如11-2月）及精确到日区间（如洛阳 4月1日-5月10日）
+ */
+export function isPeakDate(peak, isoDate) {
+  if (!peak || !Array.isArray(peak.ranges) || !peak.ranges.length) return false;
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(isoDate)) return false;
+  const parts = isoDate.slice(0, 10).split('-');
+  const m = Number(parts[1]);
+  const day = Number(parts[2]);
+  if (!(m >= 1 && m <= 12 && day >= 1 && day <= 31)) return false;
+  const md = m * 100 + day;
+  return peak.ranges.some(([m1, d1, m2, d2]) => md >= m1 * 100 + d1 && md <= m2 * 100 + d2);
+}
+
+/**
+ * 获取指定地点、职级索引(0=省/1=州/2=县)、具体日期(YYYY-MM-DD)的执行住宿标准与溯源信息
+ * 注意：淡/旺季严格按实际入住日期判定，严禁传入开票日期！
+ */
+export function getLodgingStandardForDate(locObj, levelIdx = 2, isoDate = '') {
+  if (!locObj || !locObj.lodging) return null;
+  const idx = Math.max(0, Math.min(2, Number(levelIdx) || 0));
+  const hasPeak = Boolean(locObj.peak && Array.isArray(locObj.peak.std));
+  const isPeak = hasPeak && Boolean(isoDate) && isPeakDate(locObj.peak, isoDate);
+  const rate = isPeak ? locObj.peak.std[idx] : locObj.lodging[idx];
+  return {
+    rate,
+    isPeak,
+    hasPeak,
+    seasonLabel: isPeak ? `旺季上浮（${locObj.peak.label}）` : (hasPeak ? '平季标准' : '全年统一标准'),
+    shortSeason: isPeak ? '旺季' : (hasPeak ? '平季' : '全年'),
+    peakLabel: hasPeak ? locObj.peak.label : '',
+    std: locObj.lodging,
+    peakStd: hasPeak ? locObj.peak.std : null,
+    note: locObj.note || (isPeak ? locObj.peak?.note || '' : ''),
+    sourceDoc: locObj.sourceDoc || LODGING_SOURCE_DOC,
+    sourceTable: locObj.sourceTable || '',
+    tablePage: locObj.tablePage ?? null,
+    pdfPage: locObj.pdfPage ?? null,
+    sourcePage: locObj.sourcePage || '',
+    entryName: locObj.entryName || locObj.areaName || '',
+  };
+}
+
+/**
+ * 按实际逐晚日期列表汇总住宿标准拆算明细（支持跨淡/旺季月份及多人不同职级）
+ * 返回：{ totalCents, segments: [{ month, isPeak, shortSeason, nights, unitSum, unitSumCents, subtotalCents }], formulaText, hasPeakNight, isCrossSeason, sourcePage }
+ */
+export function summarizeLodgingForDates(locObj, travelerLevelIdxs, stayDates) {
+  if (!locObj || !locObj.lodging || !Array.isArray(stayDates) || !stayDates.length) {
+    return { totalCents: 0, segments: [], formulaText: '', hasPeakNight: false, isCrossSeason: false, sourcePage: locObj?.sourcePage || '' };
+  }
+  const lvIdxs = (travelerLevelIdxs || [2]).map((i) => Math.max(0, Math.min(2, Number(i) || 0)));
+  const buckets = new Map();
+  let totalCents = 0;
+  let hasPeakNight = false;
+  let hasOffPeakNight = false;
+
+  for (const iso of stayDates) {
+    const validIso = iso && /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : '';
+    const month = validIso ? Number(validIso.slice(5, 7)) : 0;
+    const isPeak = Boolean(locObj.peak && validIso && isPeakDate(locObj.peak, validIso));
+    if (isPeak) hasPeakNight = true;
+    else hasOffPeakNight = true;
+    const unitSumCents = lvIdxs.reduce((s, li) => {
+      const r = isPeak ? locObj.peak.std[li] : locObj.lodging[li];
+      return s + Math.round(r * 100);
+    }, 0);
+    totalCents += unitSumCents;
+    const shortSeason = isPeak ? '旺季' : (locObj.peak ? '平季' : '全年');
+    const key = `${month}|${isPeak ? 1 : 0}|${unitSumCents}`;
+    if (!buckets.has(key)) {
+      buckets.set(key, { month, isPeak, shortSeason, nights: 0, unitSumCents, unitSum: unitSumCents / 100, subtotalCents: 0 });
+    }
+    const b = buckets.get(key);
+    b.nights += 1;
+    b.subtotalCents += unitSumCents;
+  }
+
+  const segments = [...buckets.values()];
+  const fmtMoney = (c) => (c % 100 === 0 ? String(c / 100) : (c / 100).toFixed(2));
+  const formulaText = segments
+    .map((seg) => `${seg.month ? `${seg.month}月` : ''}${seg.shortSeason}${seg.nights}晚×${fmtMoney(seg.unitSumCents)}元`)
+    .join(' + ') + (segments.length > 1 ? ` = ${fmtMoney(totalCents)}元` : ` = ${fmtMoney(totalCents)}元`);
+  const citeSuffix = locObj.sourcePage ? `（依据：${locObj.sourceDoc || LODGING_SOURCE_DOC} ${locObj.sourcePage}）` : '';
+  return {
+    totalCents,
+    segments,
+    formulaText,
+    citeText: `${formulaText}${citeSuffix}`,
+    hasPeakNight,
+    isCrossSeason: hasPeakNight && hasOffPeakNight,
+    sourcePage: locObj.sourcePage || '',
+    pdfPage: locObj.pdfPage ?? null,
+    entryName: locObj.entryName || locObj.areaName || '',
+  };
+}
+
+// 预构建全量速查索引（附件1-2 + 附件1-1）
+const ALL_STD_RECORDS = [
+  ...LODGING_IN_PROVINCE.map((a) => ({
+    province: '贵州（省内）',
+    isInProvince: true,
+    ...a,
+    searchText: `贵州 省内 ${a.name} ${a.entryName} ${(a.match || []).join(' ')}`,
+  })),
+  ...LODGING_OUT_PROVINCE.flatMap((p) =>
+    p.areas.map((a) => ({
+      province: p.province,
+      isInProvince: false,
+      ...a,
+      searchText: `${p.province} ${a.name} ${a.entryName} ${(a.match || []).join(' ')}`,
+    }))
+  ),
+];
+
+/**
+ * 模糊搜索 46 号文住宿标准（支持省/市/州/县、机场/车站枢纽别名及全表浏览）
+ */
+export function searchLodgingStandards(query = '', { checkIn = '', checkOut = '', level = 'county' } = {}) {
+  const q = String(query || '').replace(/\s+/g, '').trim();
+  const tier = normalizeLevelTier(level);
+  const levelIdx = { provincial: 0, prefecture: 1, county: 2 }[tier] ?? 2;
+
+  let records = ALL_STD_RECORDS;
+  let cleanHub = '';
+  let locHit = null;
+  if (q) {
+    locHit = locate(q);
+    cleanHub = extractCleanCity(q);
+    const terms = [q];
+    if (cleanHub && cleanHub !== q) terms.push(cleanHub);
+    if (locHit?.entryName) terms.push(locHit.entryName);
+    records = ALL_STD_RECORDS.filter((r) => {
+      if (locHit?.entryName && r.entryName === locHit.entryName && (r.pdfPage === locHit.pdfPage)) return true;
+      return terms.some((t) => r.searchText.includes(t) || r.entryName.includes(t) || (r.match || []).some((m) => t.includes(m) || m.includes(t)));
+    });
+    // 将精确 locate 命中的条排到最前面
+    if (locHit?.entryName) {
+      records = [...records].sort((a, b) => {
+        const ae = a.entryName === locHit.entryName && a.pdfPage === locHit.pdfPage ? 0 : 1;
+        const be = b.entryName === locHit.entryName && b.pdfPage === locHit.pdfPage ? 0 : 1;
+        return ae - be;
+      });
+    }
+  }
+
+  // 生成查询区间逐晚日期列表（若仅选了 checkIn 则查单晚；均为空则返回全年参考）
+  const stayDates = [];
+  if (checkIn && /^\d{4}-\d{2}-\d{2}/.test(checkIn)) {
+    const startIso = checkIn.slice(0, 10);
+    if (checkOut && /^\d{4}-\d{2}-\d{2}/.test(checkOut) && checkOut.slice(0, 10) > startIso) {
+      let d = new Date(startIso + 'T00:00:00');
+      const endMs = new Date(checkOut.slice(0, 10) + 'T00:00:00').getTime();
+      while (d.getTime() < endMs && stayDates.length < 60) {
+        stayDates.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+        d.setDate(d.getDate() + 1);
+      }
+    } else {
+      stayDates.push(startIso);
+    }
+  }
+
+  return records.map((r) => {
+    const locObj = {
+      lodging: r.std,
+      peak: r.peak || null,
+      note: r.note || r.peak?.note || '',
+      sourceDoc: r.sourceDoc,
+      sourceTable: r.sourceTable,
+      tablePage: r.tablePage,
+      pdfPage: r.pdfPage,
+      sourcePage: r.sourcePage,
+      entryName: r.entryName,
+      areaName: r.name,
+    };
+    const active = stayDates.length ? getLodgingStandardForDate(locObj, levelIdx, stayDates[0]) : getLodgingStandardForDate(locObj, levelIdx, '');
+    const breakdown = stayDates.length ? summarizeLodgingForDates(locObj, [levelIdx], stayDates) : null;
+    const isTopHit = Boolean(q && locHit?.entryName && r.entryName === locHit.entryName && r.pdfPage === locHit.pdfPage);
+    const aliasMapped = isTopHit && cleanHub && !q.includes(cleanHub)
+      ? `${q} → ${cleanHub}${r.province && !r.name.includes(cleanHub) ? `（${r.name}）` : '市'}`
+      : (isTopHit && q && !r.name.includes(q) && !r.province.includes(q) ? `${q} → ${r.name}` : '');
+    return { ...r, active, breakdown, stayDates, matchedAlias: aliasMapped };
+  });
 }
 
 export function isWestThree(text) {
@@ -515,5 +821,6 @@ export function transitRate(loc) {
 }
 
 export function levelLabel(level) {
-  return { provincial: '省级及相当职务', prefecture: '州级及相当职务', county: '县级及以下' }[level] || '县级及以下';
+  const tier = normalizeLevelTier(level);
+  return { provincial: '省级及相当职务', prefecture: '州级及相当职务', county: '县级及以下' }[tier] || '县级及以下';
 }
