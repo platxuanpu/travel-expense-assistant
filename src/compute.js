@@ -22,25 +22,97 @@ import {
 import { daysBetween, nightsBetween, addDays, fmtDate } from './parse.js';
 
 const BAD_PASSENGER_RE = /(?:姓名|旅客|乘车人|乘机人|电子|有效|身份|证件|发票|购买方|销售方|承运人|签注|客票|航班|经济舱|公务舱|商务舱|二等座|一等座|未知|^无$)/;
+const STUDENT_TAG_RE = /^(?:学生|随行学生|参赛学生|实习学生|在校学生|本科生|专科生|高职生|中职生|研究生)$/;
+export const CLAIMABLE_VOUCHER_KINDS = new Set(['train', 'plane', 'ship', 'lodging', 'transport-other', 'invoice-other']);
 
 /**
- * 从交通行程与已解析票据中提取去重后的规范中文姓名列表（过滤脱敏星号、数字及误抓表头词，修复 P0-2）
+ * 从交通行程与已解析票据中提取去重后的教职工与随行学生姓名（自动识别铁路学生票“学/学生优惠”，防止误回填为教职工错发补助）
  */
-export function extractAutoTravelers(legs = [], files = []) {
-  const out = [];
-  const tryAdd = (raw) => {
+export function extractAutoPeople(legs = [], files = []) {
+  const staff = [];
+  const students = [];
+  const tryAdd = (raw, isStudent = false) => {
     const s = String(raw || '').replace(/\s+/g, '').trim();
     if (!s || /[*＊\dA-Za-z]/.test(s)) return;
     if (!/^[\u4e00-\u9fa5·]{2,6}$/.test(s)) return;
     if (BAD_PASSENGER_RE.test(s)) return;
-    if (!out.includes(s)) out.push(s);
+    if (isStudent) {
+      const idx = staff.indexOf(s);
+      if (idx >= 0) staff.splice(idx, 1);
+      if (!students.includes(s)) students.push(s);
+    } else if (!students.includes(s) && !staff.includes(s)) {
+      staff.push(s);
+    }
   };
-  for (const l of legs || []) if (l?.passenger) tryAdd(l.passenger);
+  for (const l of legs || []) if (l?.passenger) tryAdd(l.passenger, Boolean(l.isStudent));
   for (const f of files || []) {
     if (!f || f.ignored || f.duplicateOf || f.status === 'error') continue;
-    if (['train', 'plane', 'ship'].includes(f.kind) && f.data?.passenger) tryAdd(f.data.passenger);
+    if (['train', 'plane', 'ship'].includes(f.kind) && f.data?.passenger) {
+      tryAdd(f.data.passenger, Boolean(f.data.isStudent));
+    }
   }
-  return out;
+  return { staff, students };
+}
+
+/**
+ * 从交通行程与已解析票据中提取去重后的规范中文姓名列表（兼容旧调用方）
+ */
+export function extractAutoTravelers(legs = [], files = []) {
+  const { staff, students } = extractAutoPeople(legs, files);
+  return [...staff, ...students];
+}
+
+/**
+ * 跨历史单据全局发票查重（严格限定仅比对历史中非草稿、非忽略、实际计费凭证强键，绝不误拦通知/水单/自身重开单）
+ */
+export function checkCrossRecordDuplicates(files = [], claimedFingerprints = [], currentRecordId = '') {
+  const map = {};
+  const list = [];
+  if (!Array.isArray(files) || !files.length || !Array.isArray(claimedFingerprints) || !claimedFingerprints.length) {
+    return { map, list };
+  }
+  const byInvNo = new Map();
+  const byHash = new Map();
+  for (const fp of claimedFingerprints) {
+    if (!fp || !fp.recordId) continue;
+    if (currentRecordId && fp.recordId === currentRecordId) continue;
+    if (fp.reimbStatus === 'draft' || fp.ignored) continue;
+    if (fp.kind && !CLAIMABLE_VOUCHER_KINDS.has(fp.kind)) continue;
+    const inv = String(fp.invoiceNo || '').trim();
+    if (inv.length >= 8 && !byInvNo.has(inv)) byInvNo.set(inv, fp);
+    const h = String(fp.hash || '').trim();
+    if (h.length >= 16 && !byHash.has(h)) byHash.set(h, fp);
+  }
+  for (const f of files) {
+    if (!f || f.ignored || f.duplicateOf || f.status === 'error') continue;
+    if (!CLAIMABLE_VOUCHER_KINDS.has(f.kind)) continue;
+    const inv = String(f.data?.invoiceNo || '').trim();
+    const h = String(f.hash || '').trim();
+    let hit = null;
+    let reason = '';
+    if (inv.length >= 8 && byInvNo.has(inv)) {
+      hit = byInvNo.get(inv);
+      reason = `同发票号 ${inv}`;
+    } else if (h.length >= 16 && byHash.has(h)) {
+      hit = byHash.get(h);
+      reason = '同文件哈希';
+    }
+    if (hit) {
+      const info = {
+        fileId: f.id,
+        fileName: f.name || '',
+        recordId: hit.recordId,
+        recordTitle: hit.recordTitle || hit.recordId,
+        start: hit.start || '',
+        reimbStatus: hit.reimbStatus || 'pending',
+        invoiceNo: inv,
+        reason,
+      };
+      map[f.id] = info;
+      list.push(info);
+    }
+  }
+  return { map, list };
 }
 
 const GENERIC_OTA_NAME_RE = /^(?:携程|同程|美团|飞猪|艺龙|去哪儿|途牛|马蜂窝|商旅|旅游|代订|平台|住宿|酒店|宾馆|旅馆|民宿|饭店)$/;
@@ -274,21 +346,55 @@ export function allocateCents(totalCents, weights) {
 }
 
 /**
- * 解析出差人及可选独立职级（统一走 rules.js 的唯一权威函数 resolvePolicyTier）
- * 支持 "王某(州级) 李某(县级)"、"张领导（厅级），李老师（讲师）"、"张三 李四" 等多种分隔混排
+ * 解析出差人及可选独立职级/师生角色（统一走 rules.js 的唯一权威函数 resolvePolicyTier）
+ * 支持 "王某(州级) 李某(县级)"、"王老师, 李小华(学生), 赵敏(学生)"、以及独立随行学生字段 studentsRaw
  */
-export function parseTravelers(raw, defaultLevel = 'county') {
+export function parseTravelers(raw, defaultLevel = 'county', studentsRaw = '') {
   const defTier = resolvePolicyTier(defaultLevel, 'county');
-  const s = String(raw || '').trim();
-  if (!s) return [];
   const out = [];
+  const byName = new Map();
+  const pushOne = (name, level, role) => {
+    const clean = String(name || '').trim();
+    if (!clean) return;
+    if (byName.has(clean)) {
+      const prev = byName.get(clean);
+      if (role === 'student') {
+        prev.role = 'student';
+        prev.level = 'county';
+      }
+      return;
+    }
+    const obj = role === 'student'
+      ? { name: clean, level: 'county', role: 'student' }
+      : { name: clean, level };
+    byName.set(clean, obj);
+    out.push(obj);
+  };
+
+  const s = String(raw || '').trim();
   const re = /([^\s,，、;；\n（()）]+)\s*(?:[（(]([^）)]*)[）)])?/g;
-  let m;
-  while ((m = re.exec(s)) !== null) {
-    const name = m[1].trim();
-    if (!name) continue;
-    const lvTxt = (m[2] || '').trim().replace(/\s+/g, '');
-    out.push({ name, level: lvTxt ? resolvePolicyTier(lvTxt, defTier) : defTier });
+  if (s) {
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const name = m[1].trim();
+      if (!name) continue;
+      const lvTxt = (m[2] || '').trim().replace(/\s+/g, '');
+      if (lvTxt && STUDENT_TAG_RE.test(lvTxt)) {
+        pushOne(name, 'county', 'student');
+      } else {
+        pushOne(name, lvTxt ? resolvePolicyTier(lvTxt, defTier) : defTier, 'staff');
+      }
+    }
+  }
+
+  const st = String(studentsRaw || '').trim();
+  if (st) {
+    const reS = /([^\s,，、;；\n（()）]+)\s*(?:[（(]([^）)]*)[）)])?/g;
+    let m;
+    while ((m = reS.exec(st)) !== null) {
+      const name = m[1].trim();
+      if (name) pushOne(name, 'county', 'student');
+    }
   }
   return out;
 }
@@ -331,7 +437,7 @@ export function combinedTravelersText(state) {
 }
 
 export function travelersList(state) {
-  return parseTravelers(combinedTravelersText(state), resolvePolicyTier(state.level, 'county')).map((t) => t.name);
+  return parseTravelers(combinedTravelersText(state), resolvePolicyTier(state.level, 'county'), state?.students || '').map((t) => t.name);
 }
 
 export function tripDays(state) {
@@ -375,10 +481,12 @@ export const MODE_LABEL = {
 
 export function compute(state) {
   const defaultLevel = resolvePolicyTier(state.level || 'county', 'county');
-  const travelerObjs = parseTravelers(combinedTravelersText(state), defaultLevel);
+  const travelerObjs = parseTravelers(combinedTravelersText(state), defaultLevel, state?.students || '');
   const travelers = travelerObjs.map((t) => t.name);
-  const effectiveTravelers = travelerObjs.length ? travelerObjs : [{ name: '', level: defaultLevel }];
+  const effectiveTravelers = travelerObjs.length ? travelerObjs : [{ name: '', level: defaultLevel, role: 'staff' }];
   const n = effectiveTravelers.length;
+  const studentCount = effectiveTravelers.filter((t) => t.role === 'student').length;
+  const staffCount = effectiveTravelers.filter((t) => t.role !== 'student').length;
   const primaryLevel = effectiveTravelers[0]?.level || defaultLevel;
   const hasMixedLevels = new Set(effectiveTravelers.map((t) => t.level)).size > 1;
   // 合单多人存在不同职级时，分别记录最高与最低职级
@@ -402,18 +510,31 @@ export function compute(state) {
   const tRate = inState ? TRANSIT.inState : TRANSIT.outState;
 
   const homeVisitDays = Math.max(0, Number(state.homeVisitDays || 0));
-  // P1-02: 将“会务免费包食宿”默认按往返天数封顶收归纯函数内实时生效
-  const defaultBoardDays = state.meetingFullBoard ? Math.min(2, days) : days;
+  // 会议/培训食宿三态（向后兼容旧版 meetingFullBoard 布尔值）
+  const boardMode = ['self', 'meal-only', 'full'].includes(state.boardMode)
+    ? state.boardMode
+    : (state.meetingFullBoard ? 'full' : 'self');
+  const defaultBoardDays = boardMode === 'full' || boardMode === 'meal-only' ? Math.min(2, days) : days;
   const rawMealBase = state.mealDays === null || state.mealDays === undefined || state.mealDays === '' ? defaultBoardDays : Number(state.mealDays);
   const rawTransitBase = state.transitDays === null || state.transitDays === undefined || state.transitDays === '' ? defaultBoardDays : Number(state.transitDays);
 
   // 凯里市区不报销差旅费；三棵树/高新区/下司仅凭据报销交通费，不发补助
   const noSubsidyScope = scope === 'kailiCity' || scope === 'kailiNear';
-  const mealDays = noSubsidyScope ? 0 : Math.max(0, Math.min(days, (Number.isFinite(rawMealBase) ? rawMealBase : defaultBoardDays) - homeVisitDays));
-  const transitDays = noSubsidyScope ? 0 : Math.max(0, Math.min(days, (Number.isFinite(rawTransitBase) ? rawTransitBase : defaultBoardDays) - homeVisitDays));
+  const mealDays = noSubsidyScope ? 0 : Math.max(0, Math.min(days, round2((Number.isFinite(rawMealBase) ? rawMealBase : defaultBoardDays) - homeVisitDays)));
+  const transitDays = noSubsidyScope ? 0 : Math.max(0, Math.min(days, round2((Number.isFinite(rawTransitBase) ? rawTransitBase : defaultBoardDays) - homeVisitDays)));
 
-  const mealCents = Math.max(0, Math.round(mealDays * toCents(mRate) * n));
-  const transitCents = state.officialCar ? 0 : Math.max(0, Math.round(transitDays * toCents(tRate) * n));
+  // 随行学生默认不计发教职工包干补助（仅乘 staffCount），支持 mealPersonDays / transitPersonDays 手动精确覆盖
+  const hasManualMealPD = state.mealPersonDays !== null && state.mealPersonDays !== undefined && state.mealPersonDays !== '' && Number.isFinite(Number(state.mealPersonDays));
+  const hasManualTransitPD = state.transitPersonDays !== null && state.transitPersonDays !== undefined && state.transitPersonDays !== '' && Number.isFinite(Number(state.transitPersonDays));
+  const mealPersonDays = noSubsidyScope
+    ? 0
+    : round2(hasManualMealPD ? Math.max(0, Number(state.mealPersonDays)) : mealDays * staffCount);
+  const transitPersonDays = noSubsidyScope || state.officialCar
+    ? 0
+    : round2(hasManualTransitPD ? Math.max(0, Number(state.transitPersonDays)) : transitDays * staffCount);
+
+  const mealCents = Math.max(0, Math.round(mealPersonDays * toCents(mRate)));
+  const transitCents = state.officialCar ? 0 : Math.max(0, Math.round(transitPersonDays * toCents(tRate)));
   const meal = fromCents(mealCents);
   const transit = fromCents(transitCents);
 
@@ -934,32 +1055,56 @@ export function compute(state) {
     ? Math.max(0, Number(state.invoiceCountOverride) || 0)
     : autoInvoiceCount;
 
-  // ---------- 核对提示与阻断规则（P0-2：必填项与导出阻断 100% 对齐） ----------
+  // ---------- 核对提示与阻断规则（事前审批单与事后报销分级校验 + 跨单全局查重强阻断） ----------
   const warnings = [];
-  const W = (level, msg, cite = '', blocking = false) => warnings.push({ level, msg, cite, blocking });
+  const approvalBlockingErrors = [];
+  const W = (level, msg, cite = '', blocking = false, blocksApproval = false) => {
+    const item = { level, msg, cite, blocking };
+    warnings.push(item);
+    if (blocking && blocksApproval) approvalBlockingErrors.push(item);
+  };
 
   if (!String(state.travelers || '').trim()) {
-    W('error', '请填写主出差人姓名（拖入含姓名的车票/机票可自动回填）。', RULES.inkAndNames, true);
+    W('error', '请填写主出差人姓名（拖入含姓名的车票/机票可自动回填）。', RULES.inkAndNames, true, true);
   }
   if (!String(state.purpose || '').trim()) {
-    W('error', '请填写出差事由（拖入出差通知可自动识别或手动填写）。', RULES.attachDoc, true);
+    W('error', '请填写出差事由（拖入出差通知可自动识别或手动填写）。', RULES.attachDoc, true, true);
   }
   if (!state.destination) {
-    W('error', '请填写出差目的地（如“贵州省贵阳市观山湖区”或“北京市”），用于判定补助标准和住宿限额。', '', true);
+    W('error', '请填写出差目的地（如“贵州省贵阳市观山湖区”或“北京市”），用于判定补助标准和住宿限额。', '', true, true);
   }
   if (scope === 'kailiCity') {
-    W('error', `目的地“${state.destination}”属凯里市区，按办法第二十七条执行公务不报销差旅费。`, RULES.kaili, true);
+    W('error', `目的地“${state.destination}”属凯里市区，按办法第二十七条执行公务不报销差旅费。`, RULES.kaili, true, true);
   }
   if (scope === 'kailiNear') {
     W('info', `目的地“${state.destination}”属三棵树镇/高新区/下司镇：单位未提供交通工具时仅凭据报销交通费，不发放伙食与市内交通补助。`, RULES.kaili);
   }
   if (!state.start || !state.end) {
-    W('error', '请填写完整的出差开始日期与结束日期。', '', true);
+    W('error', '请填写完整的出差开始日期与结束日期。', '', true, true);
   } else if (dateInverted) {
-    W('error', `出差起止日期倒挂（开始 ${state.start} 晚于结束 ${state.end}），请修正后再打印或导出。`, '', true);
+    W('error', `出差起止日期倒挂（开始 ${state.start} 晚于结束 ${state.end}），请修正后再打印或导出。`, '', true, true);
   }
   if (!state.fillDate) {
-    W('error', '请填写填单日期。', '', true);
+    W('error', '请填写填单日期。', '', true, true);
+  }
+
+  // 跨历史单据全局发票查重（强阻断防重复报销）
+  const crossDup = checkCrossRecordDuplicates(state.files || [], state.claimedFingerprints || [], state.recordId || '');
+  for (const cd of crossDup.list) {
+    W(
+      'error',
+      `跨单重复：票据「${cd.fileName}」已在历史记录「${cd.recordTitle}」中存在（${cd.reason}），严禁重复报销！请核实并在文件卡片点击“忽略”或删除后再出单。`,
+      RULES.reimbDocs,
+      true
+    );
+  }
+
+  // 发票购买方抬头核验预警（识别到非学院抬头时提醒）
+  for (const f of invoiceFiles) {
+    const buyer = String(f.data?.buyer || '').trim();
+    if (buyer && buyer.length >= 2 && !/黔东南理工/.test(buyer)) {
+      W('warn', `发票「${f.name}」购买方抬头识别为「${buyer}」，正规报账抬头应为「黔东南理工职业学院」，请核对原票是否开错抬头！`, RULES.invoiceForm);
+    }
   }
 
   const hasAnyExpenseEvidence = legs.length > 0 || lodging.length > 0 || misc.length > 0 || invoiceFiles.length > 0;
@@ -1154,11 +1299,19 @@ export function compute(state) {
     }
   }
 
+  if (studentCount > 0) {
+    W('info', `含 ${studentCount} 名随行学生：按学院口径已计入交通与住宿核定人头，默认不计发学生伙食与市内交通包干补助（如需特殊调整可在高级选项修改补助人天数）。`, RULES.inkAndNames);
+  }
   if (docFiles.length === 0) {
     W('info', '未识别到出差依据文件（通知/邀请函/公函）：正式报账时需附相关文件及出差审批单。', RULES.attachDoc);
   }
-  if (state.meetingFullBoard) {
-    W('info', '已勾选“举办单位统一安排食宿”：会议/培训期间执行会议费制度，仅报销往返途中费用（补助天数默认按往返 2 天计算，可手动调整）。', RULES.meeting);
+  if (boardMode === 'full') {
+    W('info', '已选择“举办方免费包食宿”：会议/培训期间执行会议费制度，仅报销往返途中费用（补助天数默认按往返 2 天计算，可手动调整）。', RULES.meeting);
+    if (lodging.length > 0) {
+      W('warn', '当前已选择“举办方免费包食宿”但仍录入了住宿发票，请核对是否确属往返在途住宿；若属住宿自理请切换为“仅包伙食·住宿自理”。', RULES.meeting);
+    }
+  } else if (boardMode === 'meal-only') {
+    W('info', '已选择“仅包伙食·住宿自理”：伙食与市内交通补助默认按往返 2 天封顶，住宿费按 46 号文标准限额内正常据实核报。', RULES.meeting);
   }
   if (homeVisitDays > 0) {
     W('info', `已扣除回家省亲 ${homeVisitDays} 天补助（伙食补助按 ${mealDays} 天、市内交通按 ${transitDays} 天计算）。`, RULES.homeVisit);
@@ -1171,6 +1324,7 @@ export function compute(state) {
 
   const blockingErrors = warnings.filter((w) => w.blocking);
   const canExport = blockingErrors.length === 0;
+  const canExportApproval = approvalBlockingErrors.length === 0;
 
   // ---------- 严格平账的清单行（每项之和 === total） ----------
   const items = [];
@@ -1210,18 +1364,24 @@ export function compute(state) {
   }
 
   if (!noSubsidyScope) {
+    const mealBasisQty = studentCount > 0 || hasManualMealPD
+      ? `${mealPersonDays} 人·天 × ${mRate} 元/人/天${studentCount > 0 ? `（教职工 ${staffCount} 人，随行学生 ${studentCount} 人不发包干补助）` : ''}`
+      : `${mealDays} 天 × ${mRate} 元/人/天 × ${staffCount} 人`;
+    const transitBasisQty = studentCount > 0 || hasManualTransitPD
+      ? `${transitPersonDays} 人·天 × ${tRate} 元/人/天${studentCount > 0 ? `（教职工 ${staffCount} 人，随行学生 ${studentCount} 人不发包干补助）` : ''}`
+      : `${transitDays} 天 × ${tRate} 元/人/天 × ${staffCount} 人`;
     items.push({
       group: '伙食补助费',
       name: `伙食补助费（${scopeName}${isWestThree(destText) ? '·西藏/青海/新疆' : ''}）`,
       amount: meal,
-      basis: `${mealDays} 天 × ${mRate} 元/人/天 × ${n} 人。${MEAL.cite} 目的地：${locName}`,
+      basis: `${mealBasisQty}。${MEAL.cite} 目的地：${locName}`,
       source: '按标准包干，无需票据',
     });
     items.push({
       group: '市内交通费',
       name: `市内交通费（${scopeName}）`,
       amount: transit,
-      basis: state.officialCar ? `已剔除：${RULES.officialCar}` : `${transitDays} 天 × ${tRate} 元/人/天 × ${n} 人。${TRANSIT.cite}`,
+      basis: state.officialCar ? `已剔除：${RULES.officialCar}` : `${transitBasisQty}。${TRANSIT.cite}`,
       source: '按标准包干，无需票据',
     });
   }
@@ -1299,10 +1459,13 @@ export function compute(state) {
 
   return {
     n,
+    staffCount,
+    studentCount,
     travelers,
     travelerObjs: effectiveTravelers,
     primaryLevel,
     hasMixedLevels,
+    boardMode,
     days,
     dateInverted,
     loc,
@@ -1313,6 +1476,8 @@ export function compute(state) {
     tRate,
     mealDays,
     transitDays,
+    mealPersonDays,
+    transitPersonDays,
     homeVisitDays,
     meal,
     mealCents,
@@ -1366,7 +1531,12 @@ export function compute(state) {
     voidRedFiles,
     warnings,
     blockingErrors,
+    approvalBlockingErrors,
     canExport,
+    canExportApproval,
+    hasAnyExpenseEvidence,
+    crossDupMap: crossDup.map,
+    crossDupList: crossDup.list,
     items,
   };
 }

@@ -126,6 +126,7 @@ function buildAppMenu() {
       label: '文件',
       submenu: [
         { label: '添加票据文件…', accelerator: 'CmdOrCtrl+O', click: () => sendMenuAction('open-files') },
+        { label: '添加文件夹…', accelerator: 'CmdOrCtrl+Shift+O', click: () => sendMenuAction('open-folder') },
         { label: '新建报销单', accelerator: 'CmdOrCtrl+N', click: () => sendMenuAction('new-trip') },
         { type: 'separator' },
         { label: '保存到历史记录', accelerator: 'CmdOrCtrl+S', click: () => sendMenuAction('save-record') },
@@ -332,11 +333,12 @@ ipcMain.handle('doc:preview', (_e, html, orientation, title, exportName) => {
   return true;
 });
 
-ipcMain.handle('doc:print', async (_e, html, orientation) => {
+ipcMain.handle('doc:print', async (_e, html, orientation, title) => {
   const landscape = orientation === 'landscape';
   const tmpFile = makeTempHtml('tea-print', html);
   const win = new BrowserWindow({
     show: false,
+    title: title || APP_NAME,
     width: landscape ? 1200 : 900,
     height: landscape ? 900 : 1200,
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
@@ -368,7 +370,21 @@ ipcMain.handle('doc:toPdf', async (_e, html, orientation, defaultName) => {
   return filePath;
 });
 
-ipcMain.handle('doc:exportBatch', async (_e, docs, folderSuggestion) => {
+function resolveManagedRawPath(item) {
+  if (!item) return '';
+  const recordsDir = getRecordsDir();
+  if (item.rawFileId) {
+    const p = path.join(recordsDir, 'draft_files', `${safeId(item.rawFileId)}.bin`);
+    if (fs.existsSync(p)) return p;
+  }
+  if (item.sourceRecordId && item.storedFileName) {
+    const p = path.join(recordsDir, safeId(item.sourceRecordId), 'files', path.basename(item.storedFileName));
+    if (fs.existsSync(p)) return p;
+  }
+  return '';
+}
+
+ipcMain.handle('doc:exportBatch', async (_e, docs, folderSuggestion, originalExports) => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow || undefined, {
     title: '选择导出 PDF 的保存文件夹',
     defaultPath: app.getPath('documents'),
@@ -389,7 +405,32 @@ ipcMain.handle('doc:exportBatch', async (_e, docs, folderSuggestion) => {
     fs.writeFileSync(outPath, pdf);
     exported.push(outPath);
   }
-  return { dir: targetDir, files: exported };
+
+  // Task C1：按明细顺序无损拷贝原票归档子目录（主进程直接字节拷贝，保留国家税务总局数字签章，零额外内存）
+  const archivedOriginals = [];
+  if (originalExports && Array.isArray(originalExports.items) && originalExports.items.length) {
+    const origDir = path.join(targetDir, sanitizeFilename(originalExports.folderName || '原票规范归档'));
+    fs.mkdirSync(origDir, { recursive: true });
+    for (const item of originalExports.items) {
+      if (!item || !item.targetName) continue;
+      const safeTarget = sanitizeFilename(item.targetName);
+      const subDir = item.subDir ? path.join(origDir, sanitizeFilename(item.subDir)) : origDir;
+      fs.mkdirSync(subDir, { recursive: true });
+      const dst = path.join(subDir, safeTarget);
+      const srcPath = resolveManagedRawPath(item);
+      if (srcPath) {
+        fs.copyFileSync(srcPath, dst);
+        archivedOriginals.push(dst);
+      } else if (item.b64) {
+        fs.writeFileSync(dst, Buffer.from(item.b64, 'base64'));
+        archivedOriginals.push(dst);
+      }
+    }
+    if (originalExports.manifestText) {
+      fs.writeFileSync(path.join(origDir, '归档清单说明.txt'), originalExports.manifestText, 'utf-8');
+    }
+  }
+  return { dir: targetDir, files: exported, archivedOriginals };
 });
 
 ipcMain.handle('doc:printInWindow', (event, orientation) => {
@@ -439,6 +480,61 @@ ipcMain.handle('file:pick', async () => {
   return filePaths;
 });
 
+const SUPPORTED_WALK_EXT = /\.(pdf|ofd|zip|jpe?g|png|bmp|webp|tiff?|docx|doc|xlsx|txt)$/i;
+const MAX_FOLDER_FILES = 200;
+
+function walkDirectoryFiles(rootDir, out, baseRoot = rootDir) {
+  if (out.length >= MAX_FOLDER_FILES) return;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const ent of entries) {
+    if (out.length >= MAX_FOLDER_FILES) break;
+    if (!ent.name || ent.name.startsWith('.') || ent.name === '__MACOSX' || ent.name === 'Thumbs.db') continue;
+    const full = path.join(rootDir, ent.name);
+    if (ent.isDirectory()) {
+      walkDirectoryFiles(full, out, baseRoot);
+    } else if (ent.isFile() && SUPPORTED_WALK_EXT.test(ent.name)) {
+      const resolved = path.resolve(full);
+      allowedReadPaths.add(resolved);
+      const relDir = path.relative(baseRoot, rootDir);
+      out.push({ path: resolved, relDir: relDir && relDir !== '.' ? relDir : path.basename(baseRoot) });
+    }
+  }
+}
+
+ipcMain.handle('file:pickFolder', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow || undefined, {
+    title: '选择包含差旅票据与通知的文件夹',
+    properties: ['openDirectory'],
+    buttonLabel: '导入整个文件夹',
+  });
+  if (canceled || !filePaths || !filePaths.length) return [];
+  const out = [];
+  walkDirectoryFiles(filePaths[0], out, filePaths[0]);
+  return out;
+});
+
+ipcMain.handle('file:expandPaths', async (_e, inputPaths) => {
+  const out = [];
+  for (const rawP of Array.isArray(inputPaths) ? inputPaths : []) {
+    if (!rawP || out.length >= MAX_FOLDER_FILES) continue;
+    const resolved = path.resolve(String(rawP));
+    let st;
+    try { st = fs.statSync(resolved); } catch { continue; }
+    if (st.isDirectory()) {
+      walkDirectoryFiles(resolved, out, resolved);
+    } else if (st.isFile() && SUPPORTED_WALK_EXT.test(path.basename(resolved))) {
+      allowedReadPaths.add(resolved);
+      out.push({ path: resolved, relDir: '' });
+    }
+  }
+  return out;
+});
+
 ipcMain.handle('file:read', async (_e, filePath) => {
   const resolved = path.resolve(String(filePath || ''));
   if (!allowedReadPaths.has(resolved)) {
@@ -448,39 +544,50 @@ ipcMain.handle('file:read', async (_e, filePath) => {
   return buf.toString('base64');
 });
 
-// D-06：macOS 借助系统 textutil 离线转换 .doc；其他系统明确提示另存为 .docx / PDF（不再使用不稳定二进制启发式）
+// Task A3：macOS 优先调系统 textutil，失败或 Windows/Linux 统一走纯 JS OLE2/CFB 解析器（零 C++ 原生编译依赖）
+let docBinaryMod = null;
 ipcMain.handle('file:extractDoc', async (_e, b64, name) => {
-  if (process.platform !== 'darwin') {
-    return {
-      ok: false,
-      text: '',
-      error: `老版 Word 文件（${name}）在当前系统暂不支持直接读取，请在 Word / WPS 中另存为 .docx 或 PDF 后再拖入`,
-    };
-  }
   const buf = Buffer.from(b64, 'base64');
-  const tmpFile = path.join(app.getPath('temp'), `tea-doc-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.doc`);
-  try {
-    fs.writeFileSync(tmpFile, buf);
-    const text = await new Promise((resolve, reject) => {
-      execFile('/usr/bin/textutil', ['-convert', 'txt', '-stdout', tmpFile], { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-        if (err) reject(err);
-        else resolve(stdout || '');
+  if (process.platform === 'darwin') {
+    const tmpFile = path.join(app.getPath('temp'), `tea-doc-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.doc`);
+    try {
+      fs.writeFileSync(tmpFile, buf);
+      const text = await new Promise((resolve, reject) => {
+        execFile('/usr/bin/textutil', ['-convert', 'txt', '-stdout', tmpFile], { maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+          if (err) reject(err);
+          else resolve(stdout || '');
+        });
       });
-    });
-    if (text && text.trim().length > 10) return { ok: true, text };
+      if (text && text.trim().length > 10) return { ok: true, text };
+    } catch {
+      // fall through to pure JS OLE2 extractor
+    } finally {
+      try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+    }
+  }
+  try {
+    if (!docBinaryMod) {
+      docBinaryMod = await import(pathToFileURL(path.join(__dirname, '..', 'src', 'docBinary.js')).href);
+    }
+    const res = docBinaryMod.extractDocBinary(buf);
+    if (res && res.ok && res.text && res.text.trim().length > 6) {
+      return { ok: true, text: res.text, method: res.method };
+    }
   } catch {
     // fall through
-  } finally {
-    try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
   }
   return {
     ok: false,
     text: '',
-    error: `老版 Word 文件（${name}）未能读取有效文本，建议另存为 .docx 或 PDF 后拖入`,
+    error: `老版 Word 文件（${name}）未能读取有效文本，建议在 Word / WPS 中另存为 .docx 或 PDF 后再拖入`,
   };
 });
 
-// ---------- 草稿与历史报销记录持久化（含 P1-06 draft_files 落盘与垃圾回收） ----------
+// ---------- 草稿与历史报销记录持久化（含原票二进制主进程托管、垃圾回收与跨单全局查重） ----------
+const PREVIEW_IMG_EXT_RE = /\.(png|jpg|jpeg|webp)$/i;
+const MAX_RAW_DRAFT_BYTES = 15 * 1024 * 1024;
+const CLAIMABLE_VOUCHER_KINDS = new Set(['train', 'plane', 'ship', 'lodging', 'transport-other', 'invoice-other']);
+
 function getDraftFilesDir() {
   const dir = path.join(getRecordsDir(), 'draft_files');
   fs.mkdirSync(dir, { recursive: true });
@@ -494,9 +601,9 @@ ipcMain.handle('records:saveDraftFile', (_e, rawFileId, dataUrl) => {
     if (!id || !m) return false;
     const ext = m[1] === 'jpeg' ? 'jpg' : m[1];
     const dir = getDraftFilesDir();
-    // 清理同 id 旧扩展名文件
+    // 仅清理同 id 旧预览图扩展名，绝不误删托管原票二进制 <id>.bin
     for (const old of fs.readdirSync(dir)) {
-      if (old.startsWith(`${id}.`)) {
+      if (old.startsWith(`${id}.`) && PREVIEW_IMG_EXT_RE.test(old)) {
         try { fs.unlinkSync(path.join(dir, old)); } catch { /* ignore */ }
       }
     }
@@ -513,12 +620,38 @@ ipcMain.handle('records:loadDraftFile', (_e, rawFileId) => {
     if (!id) return '';
     const dir = path.join(getRecordsDir(), 'draft_files');
     if (!fs.existsSync(dir)) return '';
-    const match = fs.readdirSync(dir).find((f) => f.startsWith(`${id}.`));
+    const match = fs.readdirSync(dir).find((f) => f.startsWith(`${id}.`) && PREVIEW_IMG_EXT_RE.test(f));
     if (!match) return '';
     const ext = path.extname(match).slice(1).toLowerCase();
     const mime = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
     const b64 = fs.readFileSync(path.join(dir, match)).toString('base64');
     return `data:${mime};base64,${b64}`;
+  } catch {
+    return '';
+  }
+});
+
+ipcMain.handle('records:saveDraftRaw', (_e, rawFileId, b64) => {
+  try {
+    const id = safeId(rawFileId);
+    if (!id || !b64) return { ok: false, size: 0 };
+    const buf = Buffer.from(b64, 'base64');
+    if (!buf.length || buf.length > MAX_RAW_DRAFT_BYTES) return { ok: false, size: buf.length };
+    const dir = getDraftFilesDir();
+    fs.writeFileSync(path.join(dir, `${id}.bin`), buf);
+    return { ok: true, size: buf.length };
+  } catch {
+    return { ok: false, size: 0 };
+  }
+});
+
+ipcMain.handle('records:loadDraftRaw', (_e, rawFileId) => {
+  try {
+    const id = safeId(rawFileId);
+    if (!id) return '';
+    const p = path.join(getRecordsDir(), 'draft_files', `${id}.bin`);
+    if (!fs.existsSync(p)) return '';
+    return fs.readFileSync(p).toString('base64');
   } catch {
     return '';
   }
@@ -593,6 +726,16 @@ ipcMain.handle('records:save', (_e, record, attachments) => {
   const filesDir = path.join(recDir, 'files');
   fs.mkdirSync(filesDir, { recursive: true });
 
+  // 读取既有记录的 storedFiles，防止原地更新时丢失此前已保存的附件映射
+  let prevStored = {};
+  const recPath = path.join(recDir, 'record.json');
+  try {
+    if (fs.existsSync(recPath)) {
+      const oldRec = JSON.parse(fs.readFileSync(recPath, 'utf-8'));
+      if (oldRec && oldRec.storedFiles) prevStored = oldRec.storedFiles;
+    }
+  } catch { prevStored = {}; }
+
   const storedFiles = {};
   if (Array.isArray(attachments)) {
     for (const att of attachments) {
@@ -604,9 +747,49 @@ ipcMain.handle('records:save', (_e, record, attachments) => {
     }
   }
 
+  // 主进程直接按原始文件字节拷贝（避免将大文件 rawB64 常驻渲染进程内存）
+  for (const f of record.state?.files || []) {
+    if (!f || !f.id || storedFiles[f.id]) continue;
+    const rawKey = safeId(f.rawFileId || f.id);
+    const fname = `${safeId(f.id)}_${sanitizeFilename(f.name || 'file')}`;
+    const dst = path.join(filesDir, fname);
+    const draftBin = path.join(dir, 'draft_files', `${rawKey}.bin`);
+    if (fs.existsSync(draftBin)) {
+      fs.copyFileSync(draftBin, dst);
+      storedFiles[f.id] = fname;
+      continue;
+    }
+    if (f.sourceRecordId && f.storedFileName) {
+      const prevPath = path.join(dir, safeId(f.sourceRecordId), 'files', path.basename(f.storedFileName));
+      if (fs.existsSync(prevPath)) {
+        if (path.resolve(prevPath) !== path.resolve(dst)) fs.copyFileSync(prevPath, dst);
+        storedFiles[f.id] = fname;
+        continue;
+      }
+    }
+    if (prevStored[f.id]) {
+      const oldPath = path.join(filesDir, path.basename(prevStored[f.id]));
+      if (fs.existsSync(oldPath)) storedFiles[f.id] = prevStored[f.id];
+    }
+  }
+
+  // 为每条文件记录回写 sourceRecordId / storedFileName，便于后续编辑与归档导出
+  const nextState = record.state
+    ? {
+        ...record.state,
+        files: (record.state.files || []).map((f) => ({
+          ...f,
+          rawB64: '',
+          sourceRecordId: storedFiles[f.id] ? id : (f.sourceRecordId || ''),
+          storedFileName: storedFiles[f.id] || f.storedFileName || '',
+        })),
+      }
+    : record.state;
+
   const now = new Date().toISOString();
-  const full = { ...record, id, updatedAt: now, storedFiles };
-  atomicWriteJson(path.join(recDir, 'record.json'), full);
+  const reimbStatus = record.reimbStatus || nextState?.reimbStatus || 'pending';
+  const full = { ...record, id, reimbStatus, state: nextState, updatedAt: now, storedFiles };
+  atomicWriteJson(recPath, full);
 
   const indexPath = path.join(dir, 'index.json');
   let index = [];
@@ -616,12 +799,17 @@ ipcMain.handle('records:save', (_e, record, attachments) => {
   const summary = {
     id,
     title: record.title || '未命名差旅单',
-    travelers: [record.state?.travelers, record.state?.companions].filter(Boolean).join('、'),
-    destination: record.state?.destination || '',
-    start: record.state?.start || '',
-    end: record.state?.end || '',
+    travelers: [nextState?.travelers, nextState?.companions, nextState?.students].filter(Boolean).join('、'),
+    destination: nextState?.destination || '',
+    purpose: nextState?.purpose || '',
+    fundProject: nextState?.fundProject || '',
+    reimbStatus,
+    returnNote: nextState?.returnNote || '',
+    paidDate: nextState?.paidDate || '',
+    start: nextState?.start || '',
+    end: nextState?.end || '',
     total: record.total || 0,
-    fileCount: (record.state?.files || []).length,
+    fileCount: (nextState?.files || []).length,
     updatedAt: now,
   };
   const pos = index.findIndex((x) => x.id === id);
@@ -634,19 +822,65 @@ ipcMain.handle('records:save', (_e, record, attachments) => {
 ipcMain.handle('records:load', (_e, rawId) => {
   const id = safeId(rawId);
   if (!id) return null;
-  const recDir = path.join(getRecordsDir(), id);
+  const dir = getRecordsDir();
+  const recDir = path.join(dir, id);
   const recPath = path.join(recDir, 'record.json');
   if (!fs.existsSync(recPath)) return null;
   const record = JSON.parse(fs.readFileSync(recPath, 'utf-8'));
-  const attachments = {};
   const filesDir = path.join(recDir, 'files');
+  const draftDir = getDraftFilesDir();
+  const restoredRawIds = {};
+  // 将历史原票字节直接同步到 draft_files/<rawFileId>.bin，不将大文件 base64 塞回渲染进程内存
   for (const [fid, fname] of Object.entries(record.storedFiles || {})) {
-    const p = path.join(filesDir, fname);
-    if (fs.existsSync(p)) {
-      attachments[fid] = fs.readFileSync(p).toString('base64');
+    const src = path.join(filesDir, path.basename(fname));
+    if (fs.existsSync(src)) {
+      const rawKey = safeId(fid);
+      try {
+        fs.copyFileSync(src, path.join(draftDir, `${rawKey}.bin`));
+        restoredRawIds[fid] = { rawFileId: rawKey, sourceRecordId: id, storedFileName: path.basename(fname) };
+      } catch { /* ignore */ }
     }
   }
-  return { record, attachments };
+  return { record, restoredRawIds };
+});
+
+// 跨单全局已报销指纹库（严格防误杀边界：仅收录非 draft 记录中 ignored===false 且为实际计费凭证的票据；排除通知/水单/不予报销票）
+ipcMain.handle('records:getClaimedFingerprints', () => {
+  const out = [];
+  try {
+    const dir = getRecordsDir();
+    if (!fs.existsSync(dir)) return out;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!ent.isDirectory() || ent.name === 'draft_files') continue;
+      const recPath = path.join(dir, ent.name, 'record.json');
+      if (!fs.existsSync(recPath)) continue;
+      let rec;
+      try { rec = JSON.parse(fs.readFileSync(recPath, 'utf-8')); } catch { continue; }
+      if (!rec || !rec.id) continue;
+      const status = rec.reimbStatus || rec.state?.reimbStatus || 'pending';
+      if (status === 'draft') continue;
+      const files = Array.isArray(rec.state?.files) ? rec.state.files : [];
+      for (const f of files) {
+        if (!f || f.ignored || f.duplicateOf || f.status === 'error') continue;
+        if (!CLAIMABLE_VOUCHER_KINDS.has(f.kind)) continue;
+        const invoiceNo = String(f.data?.invoiceNo || '').trim();
+        const hash = String(f.hash || '').trim();
+        if (invoiceNo.length < 8 && hash.length < 16) continue;
+        out.push({
+          invoiceNo,
+          hash,
+          bizKey: f.bizKey || '',
+          kind: f.kind,
+          fileName: f.name || '',
+          recordId: rec.id,
+          recordTitle: rec.title || rec.id,
+          start: rec.state?.start || '',
+          reimbStatus: status,
+        });
+      }
+    }
+  } catch { /* ignore */ }
+  return out;
 });
 
 ipcMain.handle('records:delete', (_e, rawId) => {

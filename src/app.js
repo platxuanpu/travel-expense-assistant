@@ -17,11 +17,13 @@ import {
 import {
   compute,
   MODE_LABEL,
-  extractAutoTravelers,
+  extractAutoPeople,
   syncFolioDatesToLodging,
   inferAutoTripDates,
 } from './compute.js';
-import { renderDoc, toHtml, DOC_LIST, yuan } from './forms.js';
+import { collectDroppedEntries } from './folderDrop.js';
+import { renderDoc, toHtml, toMergedHtml, DOC_LIST, yuan } from './forms.js';
+import { buildTravelOriginalArchivePlan } from './organizer.js';
 import {
   levelLabel,
   resolvePolicyTier,
@@ -60,8 +62,10 @@ async function toNativeFile(filePath) {
 
 const DEFAULT_STATE = () => ({
   recordId: '',
+  docStage: 'reimburse',
   travelers: '',
   companions: '',
+  students: '',
   level: 'section',
   department: '',
   purpose: '',
@@ -72,8 +76,11 @@ const DEFAULT_STATE = () => ({
   end: '',
   mealDays: null,
   transitDays: null,
+  mealPersonDays: null,
+  transitPersonDays: null,
   officialCar: false,
   carType: 'own',
+  boardMode: 'self',
   meetingFullBoard: false,
   allowNoTicket: false,
   homeVisitDays: 0,
@@ -83,6 +90,14 @@ const DEFAULT_STATE = () => ({
   routeDisplayMode: 'direct',
   routeNameMode: 'city',
   pasteAmountMode: 'raw',
+  pasteHighContrast: true,
+  plannedModes: [],
+  fundProject: '',
+  reimbStatus: 'pending',
+  returnNote: '',
+  paidDate: '',
+  exportOriginalFiles: true,
+  cleanAfterExport: false,
   notes: '',
   legs: [],
   lodging: [],
@@ -91,6 +106,7 @@ const DEFAULT_STATE = () => ({
 });
 
 let state = DEFAULT_STATE();
+let claimedFingerprints = []; // 跨单全局已报销指纹缓存（仅由主进程非草稿历史单构建）
 let manualFields = new Set(); // 记录用户手动修改过的字段，绝不被新拖入票据静默覆盖
 let touchedRequiredFields = new Set(); // P2-2：必填项“迟到标红”，仅失焦或触发校验后标红
 let validationTriggered = false;
@@ -107,23 +123,26 @@ let lastDocMeta = { w: 794, h: 1123, pages: 1, gap: 22 };
 let importAbortController = null;
 let draftTimer = null;
 let toastTimer = null;
+let filesCollapsed = false;
+const expandedLegIds = new Set();
+let pendingExportMode = 'export';
 
 const FIELDS = [
-  'travelers', 'companions', 'level', 'department', 'purpose', 'basisDoc', 'destination',
-  'scopeOverride', 'start', 'end', 'officialCar', 'meetingFullBoard',
+  'travelers', 'companions', 'students', 'level', 'department', 'purpose', 'basisDoc', 'destination',
+  'scopeOverride', 'start', 'end', 'officialCar', 'boardMode', 'meetingFullBoard',
   'allowNoTicket', 'homeVisitDays', 'filler', 'fillDate', 'invoiceCountOverride',
-  'routeDisplayMode', 'routeNameMode', 'pasteAmountMode',
-  'notes', 'carType',
+  'routeDisplayMode', 'routeNameMode', 'pasteAmountMode', 'pasteHighContrast',
+  'fundProject', 'notes', 'carType',
 ];
 const F = {
-  travelers: 'fTravelers', companions: 'fCompanions', level: 'fLevel', department: 'fDepartment',
+  travelers: 'fTravelers', companions: 'fCompanions', students: 'fStudents', level: 'fLevel', department: 'fDepartment',
   purpose: 'fPurpose', basisDoc: 'fBasisDoc', destination: 'fDestination',
   scopeOverride: 'fScope', start: 'fStart', end: 'fEnd',
-  officialCar: 'fOfficialCar', meetingFullBoard: 'fMeeting', allowNoTicket: 'fAllowNoTicket',
+  officialCar: 'fOfficialCar', boardMode: 'fBoardMode', meetingFullBoard: 'fMeeting', allowNoTicket: 'fAllowNoTicket',
   homeVisitDays: 'fHomeVisit', filler: 'fFiller', fillDate: 'fFillDate',
   invoiceCountOverride: 'fInvoiceCount',
-  routeDisplayMode: 'fRouteDisplayMode', routeNameMode: 'fRouteNameMode', pasteAmountMode: 'fPasteAmountMode',
-  notes: 'fNotes', carType: 'fCarType',
+  routeDisplayMode: 'fRouteDisplayMode', routeNameMode: 'fRouteNameMode', pasteAmountMode: 'fPasteAmountMode', pasteHighContrast: 'fPasteHighContrast',
+  fundProject: 'fFundProject', notes: 'fNotes', carType: 'fCarType',
 };
 
 // ---------------- 撤销栈 & 草稿自动保存 ----------------
@@ -170,10 +189,20 @@ function updateUndoBtn() {
   if (btn) btn.disabled = undoStack.length === 0;
 }
 
+function collectActiveDraftDiskIds() {
+  const ids = new Set();
+  for (const f of state.files || []) {
+    if (!f) continue;
+    if (!f.ignored && f.previewUrl && f.previewUrl.length >= 300000) ids.add(f.id);
+    if (!f.ignored && f.hasDiskPreview) ids.add(f.id);
+    if (f.rawFileId) ids.add(f.rawFileId);
+  }
+  return [...ids];
+}
+
 function gcDraftPreviews() {
   if (!window.desk?.gcDraftFiles) return;
-  const activeIds = state.files.filter((f) => f && !f.ignored && f.previewUrl && f.previewUrl.length >= 300000).map((f) => f.id);
-  window.desk.gcDraftFiles(activeIds).catch(() => {});
+  window.desk.gcDraftFiles(collectActiveDraftDiskIds()).catch(() => {});
 }
 
 function scheduleDraftSave() {
@@ -181,7 +210,7 @@ function scheduleDraftSave() {
   clearTimeout(draftTimer);
   draftTimer = setTimeout(async () => {
     const slimFiles = [];
-    const keptDiskIds = [];
+    const keptDiskIds = new Set();
     for (const f of state.files) {
       let previewUrl = f.previewUrl || '';
       let hasDiskPreview = false;
@@ -190,9 +219,10 @@ function scheduleDraftSave() {
         if (ok) {
           hasDiskPreview = true;
           previewUrl = '';
-          keptDiskIds.push(f.id);
+          keptDiskIds.add(f.id);
         }
       }
+      if (f.rawFileId) keptDiskIds.add(f.rawFileId);
       slimFiles.push({
         ...f,
         rawB64: '',
@@ -209,7 +239,7 @@ function scheduleDraftSave() {
     };
     window.desk.saveDraft(slim).catch(() => {});
     if (window.desk?.gcDraftFiles) {
-      window.desk.gcDraftFiles(keptDiskIds).catch(() => {});
+      window.desk.gcDraftFiles([...keptDiskIds]).catch(() => {});
     }
   }, 800);
 }
@@ -273,15 +303,34 @@ function bindForm() {
       });
     }
   }
-  for (const [id, key] of [['fMealDays', 'mealDays'], ['fTransitDays', 'transitDays']]) {
-    $(id).addEventListener('input', () => {
+  for (const [id, key] of [
+    ['fMealDays', 'mealDays'],
+    ['fTransitDays', 'transitDays'],
+    ['fMealPersonDays', 'mealPersonDays'],
+    ['fTransitPersonDays', 'transitPersonDays'],
+  ]) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener('input', () => {
       pushUndo();
-      const val = $(id).value;
+      const val = el.value;
       state[key] = val === '' ? null : Math.max(0, Number(val) || 0);
       if (val !== '') manualFields.add(key); else manualFields.delete(key);
+      updateAdvDrawerBadge();
       recompute(true);
     });
   }
+  document.querySelectorAll('.pm-chk').forEach((chk) => {
+    chk.addEventListener('change', () => {
+      pushUndo();
+      const cur = new Set(Array.isArray(state.plannedModes) ? state.plannedModes : []);
+      if (chk.checked) cur.add(chk.value);
+      else cur.delete(chk.value);
+      state.plannedModes = [...cur];
+      updateAdvDrawerBadge();
+      recompute(true);
+    });
+  });
   $('btnFillToday').onclick = () => {
     pushUndo();
     state.fillDate = today();
@@ -292,6 +341,27 @@ function bindForm() {
   };
 }
 
+function updateAdvDrawerBadge() {
+  const badge = $('advBadge');
+  if (!badge) return;
+  let cnt = 0;
+  if (String(state.basisDoc || '').trim()) cnt++;
+  if (state.scopeOverride && state.scopeOverride !== 'auto') cnt++;
+  if (String(state.filler || '').trim()) cnt++;
+  if (state.invoiceCountOverride !== '' && state.invoiceCountOverride != null) cnt++;
+  if (state.mealDays != null) cnt++;
+  if (state.transitDays != null) cnt++;
+  if (Number(state.homeVisitDays) > 0) cnt++;
+  if (state.mealPersonDays != null) cnt++;
+  if (state.transitPersonDays != null) cnt++;
+  if (state.allowNoTicket) cnt++;
+  if (String(state.fundProject || '').trim()) cnt++;
+  if (String(state.notes || '').trim()) cnt++;
+  if (Array.isArray(state.plannedModes) && state.plannedModes.length) cnt++;
+  badge.textContent = cnt ? `已启用 ${cnt} 项` : '';
+  badge.classList.toggle('hidden', cnt === 0);
+}
+
 function setField(k, v) {
   state[k] = v;
   // P1-1：日期倒挂绝不静默改回用户输入，保留输入并由即时红框与提示引导修正
@@ -299,7 +369,18 @@ function setField(k, v) {
     state.fillDate = state.end;
     $(F.fillDate).value = state.fillDate;
   }
+  if (k === 'boardMode') {
+    state.meetingFullBoard = v === 'full';
+    state.mealDays = null;
+    state.transitDays = null;
+    state.mealPersonDays = null;
+    state.transitPersonDays = null;
+    manualFields.delete('mealDays');
+    manualFields.delete('transitDays');
+    syncForm();
+  }
   if (k === 'meetingFullBoard') {
+    state.boardMode = v ? 'full' : 'self';
     // P1-02：保持 mealDays/transitDays 为 null，交由 compute.js 纯函数按往返 2 天实时封顶
     state.mealDays = null;
     state.transitDays = null;
@@ -328,10 +409,15 @@ function syncForm() {
     state.level = resolvePolicyTier(state.level);
     lvEl.value = state.level;
   }
-  $('fMealDays').value = state.mealDays ?? '';
-  $('fTransitDays').value = state.transitDays ?? '';
+  if ($('fMealDays')) $('fMealDays').value = state.mealDays ?? '';
+  if ($('fTransitDays')) $('fTransitDays').value = state.transitDays ?? '';
+  if ($('fMealPersonDays')) $('fMealPersonDays').value = state.mealPersonDays ?? '';
+  if ($('fTransitPersonDays')) $('fTransitPersonDays').value = state.transitPersonDays ?? '';
+  const pmSet = new Set(Array.isArray(state.plannedModes) ? state.plannedModes : []);
+  document.querySelectorAll('.pm-chk').forEach((chk) => { chk.checked = pmSet.has(chk.value); });
   $('carTypeWrap').classList.toggle('hidden', !state.officialCar);
   $('levelGuide').textContent = LEVEL_GUIDE[state.level] || LEVEL_GUIDE[resolvePolicyTier(state.level)] || '';
+  updateAdvDrawerBadge();
 }
 
 // ---------------- 智能行程聚类、起止日期、出差人与目的地推断 ----------------
@@ -352,17 +438,20 @@ function recomputeAutoMeta() {
     state.fillDate = state.end;
   }
 
-  // 2) P0-2：从已解析的车票/机票乘车人自动回填出差人（不覆盖用户手动输入内容）
-  const autoNames = extractAutoTravelers(state.legs, state.files);
-  if (autoNames.length) {
+  // 2) P0-2 + 随行学生分离：从车票/机票乘车人自动回填出差人，学生优惠票归入 students 防止误发补助
+  const autoPeople = extractAutoPeople(state.legs, state.files);
+  if (autoPeople.staff.length) {
     if (!manualFields.has('travelers') && !String(state.travelers || '').trim()) {
-      state.travelers = autoNames[0];
+      state.travelers = autoPeople.staff[0];
     }
-    if (autoNames.length > 1 && !manualFields.has('companions') && !String(state.companions || '').trim()) {
+    if (autoPeople.staff.length > 1 && !manualFields.has('companions') && !String(state.companions || '').trim()) {
       const mainName = String(state.travelers || '').trim();
-      const rest = autoNames.filter((x) => x !== mainName);
+      const rest = autoPeople.staff.filter((x) => x !== mainName);
       if (rest.length) state.companions = rest.join('、');
     }
+  }
+  if (autoPeople.students.length && !manualFields.has('students') && !String(state.students || '').trim()) {
+    state.students = autoPeople.students.join('、');
   }
 
   // 3) 目的地加权推断（基于行政词典 + 枢纽映射清洗站名，彻底修复济南/渭南/上海虹桥等问题 D-04）
@@ -468,6 +557,7 @@ async function handleFiles(rawList) {
       id: uid(),
       name: f.name,
       fromZip: f._fromZip || '',
+      fromDir: f._fromDir || '',
       path: f._nativePath || (window.desk?.filePath ? window.desk.filePath(f) : ''),
       size: f.size,
       kind: 'pending',
@@ -483,6 +573,7 @@ async function handleFiles(rawList) {
       pages: 0,
       ocr: false,
       previewUrl: '',
+      rawFileId: '',
       rawB64: '',
       status: 'pending',
       error: '',
@@ -494,6 +585,14 @@ async function handleFiles(rawList) {
       onProgress: (m) => showProgress(entry.name, m),
       signal,
     });
+
+    // 原票二进制立即由主进程托管至 draft_files/<rawFileId>.bin，释放渲染进程内存
+    let managedRawId = '';
+    if (!res.error && res.rawB64 && window.desk?.saveDraftRaw) {
+      const candidateRawId = entry.id;
+      const savedRaw = await window.desk.saveDraftRaw(candidateRawId, res.rawB64).catch(() => ({ ok: false }));
+      if (savedRaw && savedRaw.ok) managedRawId = candidateRawId;
+    }
 
     // 辅助函数：对单个文件条目执行分级去重与入账
     const finalizeEntry = (item) => {
@@ -536,7 +635,7 @@ async function handleFiles(rawList) {
     };
 
     if (!res.error && Array.isArray(res.subTickets) && res.subTickets.length >= 2) {
-      // P1-03：多页合并 PDF 自动拆分为独立子票据
+      // P1-03：多页合并 PDF 自动拆分为独立子票据，共享主进程托管原 PDF 引用（不丢原件且不重复占内存）
       const baseIdx = state.files.indexOf(entry);
       if (baseIdx >= 0) state.files.splice(baseIdx, 1);
       const baseName = entry.name.replace(/\.pdf$/i, '');
@@ -556,7 +655,8 @@ async function handleFiles(rawList) {
           pages: (sub.pages || [sub.page]).length,
           ocr: res.ocr,
           previewUrl: sub.previewUrl || '',
-          rawB64: si === 0 ? res.rawB64 : '',
+          rawFileId: managedRawId,
+          rawB64: managedRawId ? '' : (si === 0 ? res.rawB64 : ''),
           error: '',
           status: 'done',
         };
@@ -578,7 +678,8 @@ async function handleFiles(rawList) {
         ocr: res.ocr,
         ocrTruncated: res.ocrTruncated,
         previewUrl: res.previewUrl,
-        rawB64: res.rawB64,
+        rawFileId: managedRawId,
+        rawB64: managedRawId ? '' : res.rawB64,
         error: res.error,
         status: res.error ? 'error' : 'done',
       });
@@ -592,6 +693,12 @@ async function handleFiles(rawList) {
 
   importAbortController = null;
   hideProgress();
+  // Task A1：仅拖入通知文档尚无费用票据时，自动切至《出差审批单》预览方便事前速打审批单
+  const postCalc = compute({ ...state, claimedFingerprints });
+  if (postCalc.docFiles.length > 0 && !postCalc.hasAnyExpenseEvidence && !state.officialCar && !state.allowNoTicket) {
+    activeDoc = 'approval';
+    recompute(true, false);
+  }
   if (failedItems.length) {
     const names = failedItems.map((x) => `${x.name}（${x.error}）`).slice(0, 3).join('；');
     notices.unshift(`已跳过 ${failedItems.length} 个异常文件（损坏或无可读文字）：${names}${failedItems.length > 3 ? '…' : ''}`);
@@ -632,6 +739,7 @@ function mergeFileToEntries(f) {
         flight: d.flight || '',
         seatClass: d.seatClass || '',
         passenger: d.passenger || '',
+        isStudent: Boolean(d.isStudent),
         travelerLevel: '',
         amount: d.amount || 0,
         approvedAmount: '',
@@ -705,7 +813,8 @@ function mergeFileToEntries(f) {
         if (cleanTitle.length >= 4) state.purpose = `参加${cleanTitle}`;
       }
       // 只有明确免费包食宿且非费用自理时才自动勾选
-      if (!manualFields.has('meetingFullBoard') && d.fullBoard && !d.selfBoard) {
+      if (!manualFields.has('boardMode') && !manualFields.has('meetingFullBoard') && d.fullBoard && !d.selfBoard) {
+        state.boardMode = 'full';
         state.meetingFullBoard = true;
       }
       break;
@@ -784,24 +893,38 @@ const RECLASSIFY_OPTIONS = [
 
 function renderFiles() {
   const box = $('fileList');
+  const bar = $('filesBar');
+  const lbl = $('filesBarLabel');
+  const arrow = $('filesBarArrow');
   if (!state.files.length) {
     box.innerHTML = '';
+    if (bar) bar.classList.add('hidden');
+    box.classList.remove('collapsed');
     return;
+  }
+  if (bar) {
+    bar.classList.remove('hidden');
+    const activeCnt = state.files.filter((f) => !f.ignored && !f.duplicateOf && f.status !== 'error').length;
+    if (lbl) lbl.textContent = `已导入文件（共 ${state.files.length} 个 · 有效 ${activeCnt} 个）`;
+    if (arrow) arrow.textContent = filesCollapsed ? '▸ 展开列表' : '▾ 收起列表';
+    box.classList.toggle('collapsed', filesCollapsed);
   }
   box.innerHTML = '';
   for (const f of state.files) {
     const el = document.createElement('div');
     el.dataset.fid = f.id;
+    const crossHit = calc?.crossDupMap?.[f.id];
     const isWarn = !f.error && !f.duplicateOf && !f.ignored && (f.kind === 'unknown' || f.kind === 'dining' || f.kind === 'non-reimbursable' || f.kind === 'void-red' || Boolean(f.suspectedDuplicateOf));
-    el.className = 'fcard' + (f.status === 'error' ? ' err' : f.duplicateOf || f.ignored ? ' dup' : isWarn ? ' warn-card' : '');
+    el.className = 'fcard' + (f.status === 'error' || crossHit ? ' err' : f.duplicateOf || f.ignored ? ' dup' : isWarn ? ' warn-card' : '');
 
     const extLabel = /\.pdf$/i.test(f.name) ? 'PDF' : /\.ofd$/i.test(f.name) ? 'OFD' : /\.(jpe?g|png|bmp|webp|tiff?)$/i.test(f.name) ? '图' : /\.docx?$/i.test(f.name) ? 'W' : /\.xlsx?$/i.test(f.name) ? '表' : 'TXT';
     const subParts = [
       `${Math.max(1, Math.round((f.size || 0) / 1024))} KB`,
       f.pages ? `${f.pages} 页` : '',
-      f.fromZip ? `来自 ${f.fromZip}` : '',
+      f.fromZip ? `来自 ${f.fromZip}` : (f.fromDir ? `文件夹 ${f.fromDir}` : ''),
       f.ocr ? 'OCR' : '',
       f.kind === 'lodging-folio' && !f.ignored ? '住宿明细附单（不重复计费）' : '',
+      crossHit && !f.ignored ? `⚠️ 跨单重复：已在历史记录「${crossHit.recordTitle}」中存在（${crossHit.reason}）` : '',
       f.duplicateOf ? `重复于「${f.duplicateOf}」（已拦截）` : '',
       f.suspectedDuplicateOf && !f.ignored ? `疑似重复于「${f.suspectedDuplicateOf}」（已保留·请核对）` : '',
       f.error ? f.error : '',
@@ -892,8 +1015,13 @@ function updateRequiredFieldHighlights() {
   show('start', !state.start || Boolean(calc?.dateInverted), Boolean(calc?.dateInverted));
   show('end', !state.end || Boolean(calc?.dateInverted), Boolean(calc?.dateInverted));
   show('fillDate', !state.fillDate);
+  if (!state.fillDate && (validationTriggered || touchedRequiredFields.has('fillDate'))) {
+    const adv = $('advDrawer');
+    if (adv) adv.open = true;
+  }
   const dow = $('dateOrderWarn');
   if (dow) dow.classList.toggle('hidden', !calc?.dateInverted);
+  updateAdvDrawerBadge();
 }
 
 function focusOverClassInput(legId = '') {
@@ -917,11 +1045,11 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
   for (const l of state.lodging) { if (Number(l.amount) < 0) l.amount = 0; if (Number(l.nights) < 0) l.nights = 0; }
   for (const m of state.misc) { if (Number(m.amount) < 0) m.amount = 0; }
 
-  calc = compute(state);
+  calc = compute({ ...state, claimedFingerprints });
   $('fDays').value = calc.days ? `${calc.days} 天` : '';
-  $('fMealDays').placeholder = calc.days ? `自动 ${calc.days}` : '自动';
-  $('fTransitDays').placeholder = calc.days ? `自动 ${calc.days}` : '自动';
-  $('fInvoiceCount').placeholder = `自动 ${calc.autoInvoiceCount} 张`;
+  if ($('fMealDays')) $('fMealDays').placeholder = calc.days ? `自动 ${calc.days}` : '自动';
+  if ($('fTransitDays')) $('fTransitDays').placeholder = calc.days ? `自动 ${calc.days}` : '自动';
+  if ($('fInvoiceCount')) $('fInvoiceCount').placeholder = `自动 ${calc.autoInvoiceCount} 张`;
 
   // P1-6：手动修改单据张数与系统识别数不一致时就地黄条提醒
   const cntWarn = $('invoiceCountWarn');
@@ -999,9 +1127,10 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
   nWarnEl.textContent = warnCount;
   nWarnEl.classList.toggle('has-warn', warnCount > 0);
 
-  // 顶部与右侧阻断状态指示（确保绝不静音打出废单，支持超席别一键聚焦核定框 P1-2）
+  // 顶部与右侧阻断状态指示（事前审批单可单独放行，事后全套报销强阻断）
   const badge = $('readyBadge');
   const banner = $('blockBanner');
+  const isPreApprovalReady = !calc.canExport && calc.canExportApproval && !calc.hasAnyExpenseEvidence && !state.officialCar && !state.allowNoTicket;
   if (blankInit) {
     badge.className = 'ready-badge';
     badge.textContent = '待导入票据';
@@ -1012,6 +1141,18 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
     badge.textContent = warnCount ? `可出单（${warnCount} 项提醒）` : '校验通过 · 可直接打印';
     badge.onclick = () => { activeTab = 'warnings'; renderTab(); };
     banner.classList.add('hidden');
+  } else if (isPreApprovalReady) {
+    badge.className = 'ready-badge pre-ok';
+    badge.textContent = '可先出审批单（待补票据）';
+    badge.onclick = () => { activeDoc = 'approval'; renderDocs(); };
+    banner.innerHTML = `<span><b>事前审批就绪：</b>尚未导入费用票据，可先打印/导出《出差审批单》并存为待补票记录；出差归来拖入票据即可续办全套报销单。</span><div style="display:flex;gap:5px;flex-shrink:0"><button type="button" class="mini-btn primary-lite" id="btnPreApprovalExport">导出审批单并存草稿</button><button type="button" class="mini-btn" id="btnPreApprovalPrint">直接打印审批单</button></div>`;
+    banner.classList.remove('hidden');
+    if ($('btnPreApprovalExport')) {
+      $('btnPreApprovalExport').onclick = () => exportSingleDoc('approval', { asDraft: true });
+    }
+    if ($('btnPreApprovalPrint')) {
+      $('btnPreApprovalPrint').onclick = () => printDocs(['approval'], { asDraft: true });
+    }
   } else {
     badge.className = 'ready-badge err';
     badge.textContent = `有 ${calc.blockingErrors.length} 项待补全`;
@@ -1025,6 +1166,7 @@ function _doRecompute(renderDocsFlag, renderTabFlag = true) {
     $('btnViewErrs').onclick = () => { activeTab = 'warnings'; renderTab(); };
   }
 
+  if (calc?.crossDupList?.length) renderFiles();
   if (renderTabFlag || activeTab === 'warnings') renderTab();
   if (renderDocsFlag && !activeViewerFileId) renderDocs();
   scheduleDraftSave();
@@ -1070,6 +1212,14 @@ function renderTab() {
           lc.ambiguousMixedClass && '合单请指定乘车人/职级',
           ...planeOptMissing,
         ].filter(Boolean).join(' / ');
+        const sameDayCount = l.date ? state.legs.filter((x) => x.date === l.date).length : 0;
+        const autoExpandR3 = Boolean(
+          (calc && calc.n > 1) ||
+          lc.ambiguousMixedClass ||
+          sameDayCount > 1 ||
+          l.travelerLevel ||
+          expandedLegIds.has(l.id)
+        );
         return `<div class="card-edit ${needsCheck ? 'needs-check' : ''}" data-id="${esc(l.id)}">
           ${extraBadges && !lc.needsApprove ? `<span class="badge-check">请核对：${extraBadges}</span>` : ''}
           <div class="card-row leg-r1">
@@ -1091,7 +1241,8 @@ function renderTab() {
             <label class="cf"><span>票价 (元)</span><input data-k="amount" type="number" step="0.01" value="${l.amount || ''}" class="${warnAmt ? 'field-warn' : ''}"></label>
             <label class="cf"><span>机建/附加</span><input data-k="fee" type="number" step="0.01" value="${l.fee || ''}" placeholder="0"></label>
           </div>
-          <div class="card-row leg-r3">
+          ${!autoExpandR3 ? `<button type="button" class="leg-more-toggle" data-leg-more="${esc(l.id)}">更多字段（乘车人 / 职级 / 时刻）▾</button>` : ''}
+          <div class="card-row leg-r3 ${autoExpandR3 ? '' : 'collapsed'}">
             <label class="cf"><span>乘车人（合单选填）</span><input data-k="passenger" value="${esc(l.passenger || '')}" placeholder="自动匹配职级"></label>
             <label class="cf"><span>适用职级</span>
               <select data-k="travelerLevel">
@@ -1110,6 +1261,13 @@ function renderTab() {
          ${state.officialCar ? '<div class="small" style="margin-top:6px">已勾选公务派车：城市间交通费不计入报销总额，仅作审批单行程记录。</div>' : ''}`;
     }
     bindCardRows(state.legs, '#addLeg', { mode: 'train', from: '凯里', to: '', trainNo: '', flight: '', seatClass: '二等座', amount: 0, approvedAmount: '', fee: 0 });
+    box.querySelectorAll('.leg-more-toggle').forEach((btn) => {
+      btn.onclick = () => {
+        const lid = btn.dataset.legMore;
+        if (lid) expandedLegIds.add(lid);
+        renderTab();
+      };
+    });
   } else if (activeTab === 'lodging') {
     if (!state.lodging.length) {
       box.innerHTML = `<div class="empty">暂无住宿发票。<br>拖入酒店或携程/同程代订住宿发票后自动识别金额与入住晚数。</div>
@@ -1444,15 +1602,22 @@ function renderStdResults() {
   }).join('') + (rows.length > 40 ? `<div class="small center" style="padding:4px">共匹配 ${rows.length} 条，已显示前 40 条，请输入更具体的城市名缩小范围。</div>` : '');
 }
 
-// ---------------- 打印与导出（含强阻断校验 + 单据张数核对确认 + 单文件夹批量导出） ----------------
-function ensureCanExport() {
+// ---------------- 打印与导出（事前审批单分级放行 + 事后报销强阻断 + 导出自动归档） ----------------
+function isApprovalOnlyTargets(targetDocIds) {
+  return Array.isArray(targetDocIds) && targetDocIds.length > 0 && targetDocIds.every((id) => id === 'approval');
+}
+
+function ensureCanExport(targetDocIds = null) {
   validationTriggered = true;
   updateRequiredFieldHighlights();
-  if (!calc || !calc.canExport) {
-    const overClassLeg = state.legs.find((l) => calc?.legClaims?.[l.id]?.needsApprove);
-    const reasons = (calc?.blockingErrors || []).map((e, i) => `${i + 1}. ${e.msg}`).join('\n');
-    alert(`当前报销单存在关键问题，暂无法打印或导出：\n\n${reasons}\n\n请按提示补全后再出单。`);
-    if (overClassLeg && calc?.blockingErrors?.length === 1) {
+  const approvalOnly = isApprovalOnlyTargets(targetDocIds);
+  const ok = approvalOnly ? Boolean(calc?.canExportApproval) : Boolean(calc?.canExport);
+  const errs = approvalOnly ? (calc?.approvalBlockingErrors || []) : (calc?.blockingErrors || []);
+  if (!calc || !ok) {
+    const overClassLeg = !approvalOnly ? state.legs.find((l) => calc?.legClaims?.[l.id]?.needsApprove) : null;
+    const reasons = errs.map((e, i) => `${i + 1}. ${e.msg}`).join('\n');
+    alert(`当前${approvalOnly ? '出差审批单' : '报销单'}存在关键问题，暂无法打印或导出：\n\n${reasons}\n\n请按提示补全后再出单。`);
+    if (overClassLeg && errs.length === 1) {
       focusOverClassInput(overClassLeg.id);
     } else {
       activeTab = 'warnings';
@@ -1460,8 +1625,8 @@ function ensureCanExport() {
     }
     return false;
   }
-  // P1-6：手动修改单据张数与系统识别数不一致时，导出前做一次轻确认
-  if (state.invoiceCountOverride !== '' && state.invoiceCountOverride != null && Number(state.invoiceCountOverride) !== calc.autoInvoiceCount) {
+  // P1-6：手动修改单据张数与系统识别数不一致时，导出前做一次轻确认（仅审批单无需确认票据张数）
+  if (!approvalOnly && state.invoiceCountOverride !== '' && state.invoiceCountOverride != null && Number(state.invoiceCountOverride) !== calc.autoInvoiceCount) {
     if (!confirm(`系统识别到 ${calc.autoInvoiceCount} 张有效票据，当前手动填写单据张数为 ${calc.invoiceCount} 张。\n\n确定按 ${calc.invoiceCount} 张打印/导出吗？`)) {
       $('fInvoiceCount')?.focus();
       return false;
@@ -1486,53 +1651,247 @@ function getExportableDocs(includeCollage = true) {
   });
 }
 
-async function printDocs(ids) {
-  if (!ensureCanExport()) return;
-  setStatus('正在准备打印…');
-  for (const id of ids) {
-    const doc = DOC_LIST.find((d) => d.id === id);
-    const html = toHtml(renderDoc(id, state));
-    await window.desk.print(html, doc.orientation);
+async function refreshClaimedFingerprints() {
+  if (!window.desk?.getClaimedFingerprints) return;
+  try {
+    claimedFingerprints = (await window.desk.getClaimedFingerprints()) || [];
+  } catch {
+    claimedFingerprints = [];
   }
-  setStatus('打印指令已发送');
 }
 
-async function exportSingleDoc(id) {
-  if (!ensureCanExport()) return;
+async function finalizeAfterExportOrPrint({ asDraft = false, actionLabel = '导出' } = {}) {
+  const autoStatus = asDraft ? 'draft' : (state.reimbStatus === 'draft' ? 'pending' : (state.reimbStatus || 'pending'));
+  if (state.cleanAfterExport) {
+    performReset({ keepProfile: false });
+    showToast(`已完成${actionLabel}，公用电脑无痕模式已清空本机草稿痕迹`, '', null, 5500);
+    return;
+  }
+  if (window.desk?.saveRecord) {
+    await saveCurrentRecord({ silent: true, autoStatus });
+  }
+}
+
+async function printDocs(ids, { asDraft = false } = {}) {
+  const targetIds = (ids || []).filter((id) => DOC_LIST.some((d) => d.id === id));
+  if (!targetIds.length) { showToast('请至少勾选一份要打印的单据'); return; }
+  if (!ensureCanExport(targetIds)) return;
+  const approvalOnly = isApprovalOnlyTargets(targetIds);
+  setStatus('正在准备合并打印…');
+
+  const portraitDocs = [];
+  const landscapeDocs = [];
+  for (const id of targetIds) {
+    const meta = DOC_LIST.find((d) => d.id === id);
+    if (!meta) continue;
+    const entry = { id, meta, doc: renderDoc(id, state) };
+    if (meta.orientation === 'landscape') landscapeDocs.push(entry);
+    else portraitDocs.push(entry);
+  }
+
+  // 纵向单据通过严格 CSS 作用域隔离合并为 1 次系统打印作业，横向粘贴单单独 1 次，最多 2 次弹窗
+  if (portraitDocs.length) {
+    const mergedHtml = portraitDocs.length === 1
+      ? toHtml(portraitDocs[0].doc)
+      : toMergedHtml(portraitDocs.map((x) => ({ id: x.id, doc: x.doc })), 'portrait');
+    const jobTitle = portraitDocs.length === 1
+      ? portraitDocs[0].meta.name
+      : `纵向报销单据合集（${portraitDocs.map((x) => x.meta.shortName).join('、')}）`;
+    await window.desk.print(mergedHtml, 'portrait', jobTitle);
+  }
+  if (landscapeDocs.length) {
+    const mergedLand = landscapeDocs.length === 1
+      ? toHtml(landscapeDocs[0].doc)
+      : toMergedHtml(landscapeDocs.map((x) => ({ id: x.id, doc: x.doc })), 'landscape');
+    const landTitle = landscapeDocs.map((x) => x.meta.name).join('、');
+    await window.desk.print(mergedLand, 'landscape', landTitle);
+  }
+
+  await finalizeAfterExportOrPrint({ asDraft: asDraft || approvalOnly, actionLabel: '打印' });
+  setStatus('打印指令已发送，已自动归档至历史记录');
+  if (!state.cleanAfterExport) {
+    showToast(asDraft || approvalOnly ? '审批单已送印并存为待补票记录' : '打印已送出并自动归档至历史记录（退单可随时重开秒改）');
+  }
+}
+
+async function exportSingleDoc(id, { asDraft = false } = {}) {
+  if (!ensureCanExport([id])) return;
+  const approvalOnly = id === 'approval';
   const doc = DOC_LIST.find((d) => d.id === id);
   const html = toHtml(renderDoc(id, state));
+  const exportLabel = id === 'list' ? '差旅费报销清单(核算辅助说明)' : doc.name;
   setStatus(`正在生成 ${doc.name} PDF…`);
-  const out = await window.desk.toPdf(html, doc.orientation, `${fileBase(doc.name)}.pdf`);
+  const out = await window.desk.toPdf(html, doc.orientation, `${fileBase(exportLabel)}.pdf`);
   if (out) {
+    await finalizeAfterExportOrPrint({ asDraft: asDraft || approvalOnly, actionLabel: `导出 ${doc.name}` });
     setStatus(`已导出：${out}`);
-    showToast(`已导出 ${doc.name}`, '打开所在文件夹', () => window.desk.showItem(out));
+    if (!state.cleanAfterExport) {
+      showToast(
+        asDraft || approvalOnly ? `已导出 ${doc.name} 并存为待补票记录` : `已导出 ${doc.name} 并自动归档至历史记录`,
+        '打开所在文件夹',
+        () => window.desk.showItem(out)
+      );
+    }
   } else {
     setStatus('已取消导出');
   }
 }
 
-async function exportAllDocs() {
-  if (!ensureCanExport()) return;
-  const targets = getExportableDocs(true);
-  const docsPayload = targets.map((d, idx) => ({
-    id: d.id,
-    name: d.name,
-    orientation: d.orientation,
-    fileName: `${String(idx + 1).padStart(2, '0')}_${fileBase(d.name)}.pdf`,
-    html: toHtml(renderDoc(d.id, state)),
-  }));
-  const folderName = fileBase('全套报销单据');
-  setStatus(`正在批量生成 ${docsPayload.length} 份 PDF…`);
-  const res = await window.desk.exportBatch(docsPayload, folderName);
+async function exportAllDocs(selectedIds = null, includeOriginals = true) {
+  const allTargets = getExportableDocs(true);
+  const targets = Array.isArray(selectedIds) && selectedIds.length
+    ? allTargets.filter((d) => selectedIds.includes(d.id))
+    : allTargets;
+  if (!targets.length) { showToast('请至少勾选一份要导出的单据'); return; }
+  const targetIds = targets.map((d) => d.id);
+  if (!ensureCanExport(targetIds)) return;
+  const approvalOnly = isApprovalOnlyTargets(targetIds);
+
+  const docsPayload = targets.map((d, idx) => {
+    const label = d.id === 'list' ? '差旅费报销清单(核算辅助说明)' : d.name;
+    return {
+      id: d.id,
+      name: d.name,
+      orientation: d.orientation,
+      fileName: `${String(idx + 1).padStart(2, '0')}_${fileBase(label)}.pdf`,
+      html: toHtml(renderDoc(d.id, state)),
+    };
+  });
+
+  // Task C1：按明细顺序同步生成规范重命名的原票归档方案（主进程直接字节拷贝，保留电子签章）
+  let originalExports = null;
+  if (includeOriginals && state.files.length) {
+    const plan = buildTravelOriginalArchivePlan(state, calc);
+    if (plan.items.length || plan.skipped.length) {
+      originalExports = {
+        folderName: plan.subDir,
+        items: plan.items,
+        manifestText: plan.manifestText,
+      };
+    }
+  }
+
+  const folderName = fileBase(approvalOnly ? '出差审批单' : '全套报销单据');
+  setStatus(`正在批量生成 ${docsPayload.length} 份 PDF${originalExports ? ' 及原票规范归档' : ''}…`);
+  const res = await window.desk.exportBatch(docsPayload, folderName, originalExports);
   if (res && res.dir) {
-    setStatus(`已批量导出 ${res.files.length} 份 PDF 到：${res.dir}`);
-    showToast(`已批量导出 ${res.files.length} 份 PDF 单据`, '打开文件夹', () => window.desk.openPath(res.dir), 6000);
+    await finalizeAfterExportOrPrint({ asDraft: approvalOnly, actionLabel: '批量导出' });
+    const origCnt = res.archivedOriginals?.length || 0;
+    const msg = `已导出 ${res.files.length} 份 PDF${origCnt ? ` 及 ${origCnt} 份规范原票` : ''}`;
+    setStatus(`${msg} 到：${res.dir}`);
+    if (!state.cleanAfterExport) {
+      showToast(`${msg}，并已自动归档至历史记录`, '打开文件夹', () => window.desk.openPath(res.dir), 6500);
+    }
   } else {
     setStatus('已取消批量导出');
   }
 }
 
-// ---------------- 历史记录（财务退单秒改重出） ----------------
+// ---------------- 打印 / 导出前勾选确认 + 去财务处交单前 5 秒自检弹窗 ----------------
+function buildExportChecklistItems() {
+  const items = [];
+  const total = calc?.total || 0;
+  if (total >= 5000) {
+    items.push({
+      cls: 'chk-urgent',
+      text: `⚠️ 本单总额 ¥${yuan(total)}（满 0.5 万元）：须经部门负责人签字后，加找分管院领导审批签字！`,
+    });
+  } else {
+    items.push({
+      cls: 'chk-ok',
+      text: `✓ 审批权限：金额 ¥${yuan(total)}（0.5 万元以下），由经办人、部门负责人审核签字即可。`,
+    });
+  }
+  const ofdCount = (state.files || []).filter((f) => !f.ignored && !f.duplicateOf && (/\.ofd$/i.test(f.name || '') || f.ext === 'ofd')).length;
+  if (ofdCount > 0) {
+    items.push({
+      cls: 'chk-warn',
+      text: `⚠️ 含 ${ofdCount} 张 OFD 原件：拼版仅打印占位框，请务必用 OFD 阅读器单独打印原件附在单据后！`,
+    });
+  }
+  const hasDoc = (state.files || []).some((f) => f.kind === 'doc' && !f.ignored && !f.duplicateOf);
+  if (!hasDoc && !String(state.basisDoc || '').trim()) {
+    items.push({
+      cls: 'chk-warn',
+      text: 'ℹ️ 尚未附出差通知/邀请函：请确认随单附上纸质审批文件或通知复印件。',
+    });
+  }
+  if (calc?.studentCount > 0) {
+    items.push({
+      cls: 'chk-warn',
+      text: `ℹ️ 本单含 ${calc.studentCount} 名随行学生：已按规定仅报城市间交通与住宿，不发伙食与市内交通包干补助。`,
+    });
+  }
+  items.push({ cls: '', text: '✓ 每张原始车票/发票背面或空白处均需经办人用蓝黑/黑色签字笔手写签字。' });
+  items.push({ cls: '', text: '✓ 粘贴单装订线左侧留白不粘票，右侧合计金额与《报销明细表》单据张数保持一致。' });
+  return items;
+}
+
+function openExportModal(mode = 'export') {
+  pendingExportMode = mode === 'print' ? 'print' : 'export';
+  const overlay = $('exportOverlay');
+  if (!overlay) {
+    if (pendingExportMode === 'print') printDocs(getExportableDocs(false).map((d) => d.id));
+    else exportAllDocs();
+    return;
+  }
+  const isPrint = pendingExportMode === 'print';
+  const isPreApprovalOnly = Boolean(calc && !calc.canExport && calc.canExportApproval && !calc.hasAnyExpenseEvidence && !state.officialCar && !state.allowNoTicket);
+  const hasVouchers = state.files.some((f) => !f.duplicateOf && !f.ignored && ['train', 'plane', 'ship', 'lodging', 'transport-other', 'invoice-other'].includes(f.kind));
+
+  $('exportModalTitle').textContent = isPrint ? '打印报销单据确认（纵向自动合并为 1 次打印）' : '批量导出 PDF 与原票归档确认';
+  $('btnConfirmExport').textContent = isPrint ? '确认开始打印' : '选择文件夹并导出';
+
+  const docRows = DOC_LIST.map((d) => {
+    const disabled = (d.id === 'collage' && !hasVouchers) || (isPreApprovalOnly && d.id !== 'approval');
+    let checked = !disabled;
+    if (d.id === 'collage' && isPrint && !hasVouchers) checked = false;
+    const tag = d.id === 'list' ? '选交 · 核算说明'
+      : d.id === 'collage' ? (hasVouchers ? '2合1高清可扫码' : '暂无可拼版发票')
+      : d.orientation === 'landscape' ? '横向 A4' : '纵向 A4';
+    return `<label class="chk" style="${disabled ? 'opacity:.5' : ''}">
+      <input type="checkbox" class="exp-doc-chk" value="${d.id}" ${checked ? 'checked' : ''} ${disabled ? 'disabled' : ''}>
+      <span>${esc(d.name)}</span><span class="doc-tag">(${tag})</span>
+    </label>`;
+  }).join('');
+  $('exportDocChecks').innerHTML = docRows;
+
+  const wrapOrig = $('wrapExportOrig');
+  const chkOrig = $('chkExportOrig');
+  if (wrapOrig) wrapOrig.classList.toggle('hidden', isPrint);
+  if (chkOrig) chkOrig.checked = state.exportOriginalFiles !== false && state.files.length > 0;
+  const chkClean = $('chkCleanAfterExport');
+  if (chkClean) chkClean.checked = Boolean(state.cleanAfterExport);
+
+  const checklist = buildExportChecklistItems();
+  $('exportChecklist').innerHTML = checklist.map((it) => `<li class="${it.cls}">${esc(it.text)}</li>`).join('');
+  $('exportFootNote').textContent = isPrint
+    ? '提示：纵向单据将自动合并为 1 次打印，横向粘贴单 1 次打印（按 Enter 确认）'
+    : '提示：将同时自动保存至历史记录，财务退单可随时重开秒改（按 Enter 确认）';
+
+  overlay.classList.remove('hidden');
+}
+
+function confirmExportModal() {
+  const overlay = $('exportOverlay');
+  const selectedIds = [...document.querySelectorAll('.exp-doc-chk:checked')].map((el) => el.value);
+  const includeOriginals = Boolean($('chkExportOrig')?.checked);
+  const cleanAfter = Boolean($('chkCleanAfterExport')?.checked);
+  state.exportOriginalFiles = includeOriginals;
+  state.cleanAfterExport = cleanAfter;
+  overlay?.classList.add('hidden');
+  if (!selectedIds.length) {
+    showToast('请至少勾选一份单据');
+    return;
+  }
+  if (pendingExportMode === 'print') {
+    printDocs(selectedIds);
+  } else {
+    exportAllDocs(selectedIds, includeOriginals);
+  }
+}
+
+// ---------------- 历史记录（财务退单秒改重出 + 原票主进程托管拷贝） ----------------
 async function refreshHistoryCount() {
   if (!window.desk?.listRecords) return [];
   const list = await window.desk.listRecords();
@@ -1542,8 +1901,9 @@ async function refreshHistoryCount() {
   return list;
 }
 
-async function saveCurrentRecord() {
-  if (!window.desk?.saveRecord) return;
+async function saveCurrentRecord({ silent = false, autoStatus = '' } = {}) {
+  if (!window.desk?.saveRecord) return null;
+  if (autoStatus) state.reimbStatus = autoStatus;
   const who = state.travelers.split(/[,，、;；\s]+/)[0] || '未填姓名';
   const title = `${who} · ${state.destination || '未填目的地'} · ${state.start || today()}`;
   const attachments = state.files
@@ -1552,6 +1912,7 @@ async function saveCurrentRecord() {
   const record = {
     id: state.recordId || '',
     title,
+    reimbStatus: state.reimbStatus || 'pending',
     total: calc ? calc.total : 0,
     manualFields: [...manualFields],
     state: {
@@ -1563,9 +1924,13 @@ async function saveCurrentRecord() {
   if (summary) {
     state.recordId = summary.id;
     await refreshHistoryCount();
-    showToast(`已保存到历史记录：${summary.title}`);
-    setStatus(`已保存记录（${summary.title}）`);
+    await refreshClaimedFingerprints();
+    if (!silent) {
+      showToast(`已保存到历史记录：${summary.title}`);
+      setStatus(`已保存记录（${summary.title}）`);
+    }
   }
+  return summary;
 }
 
 async function openHistoryDrawer() {
@@ -1589,10 +1954,12 @@ async function openHistoryDrawer() {
       card.querySelector('.btn-del-rec').onclick = async () => {
         if (!confirm('确定删除这条历史报销记录及其保存的原票附件吗？')) return;
         await window.desk.deleteRecord(id);
+        await refreshClaimedFingerprints();
         if (state.recordId === id) {
           state.recordId = '';
           gcDraftPreviews();
         }
+        recompute();
         openHistoryDrawer();
       };
     });
@@ -1604,14 +1971,25 @@ async function loadHistoryRecord(id) {
   const res = await window.desk.loadRecord(id);
   if (!res || !res.record) { showToast('记录加载失败'); return; }
   pushUndo();
-  state = { ...DEFAULT_STATE(), ...res.record.state, recordId: res.record.id };
+  const loadedState = { ...DEFAULT_STATE(), ...res.record.state, recordId: res.record.id };
+  if (loadedState.meetingFullBoard && !res.record.state?.boardMode) loadedState.boardMode = 'full';
+  state = loadedState;
+  const restored = res.restoredRawIds || {};
   const att = res.attachments || {};
   for (const f of state.files) {
-    if (att[f.id]) f.rawB64 = att[f.id];
+    if (restored[f.id]) {
+      f.rawFileId = restored[f.id].rawFileId;
+      f.sourceRecordId = restored[f.id].sourceRecordId;
+      f.storedFileName = restored[f.id].storedFileName;
+      f.rawB64 = '';
+    } else if (att[f.id]) {
+      f.rawB64 = att[f.id];
+    }
   }
   manualFields = new Set(res.record.manualFields || ['destination', 'start', 'end', 'purpose', 'basisDoc']);
   $('historyOverlay').classList.add('hidden');
   closeViewer();
+  await refreshClaimedFingerprints();
   syncForm();
   renderFiles();
   recompute();
@@ -1752,7 +2130,9 @@ async function init() {
       const ds = draft.data.state;
       const hasWork = (ds.files && ds.files.length) || (ds.legs && ds.legs.length) || (ds.lodging && ds.lodging.length) || ds.destination || ds.purpose;
       if (hasWork) {
-        state = { ...DEFAULT_STATE(), ...ds };
+        const restoredState = { ...DEFAULT_STATE(), ...ds };
+        if (restoredState.meetingFullBoard && !ds.boardMode) restoredState.boardMode = 'full';
+        state = restoredState;
         manualFields = new Set(draft.data.manualFields || []);
         // P1-06：恢复落盘在 records/draft_files/ 中的高清预览图
         if (window.desk?.loadDraftFile) {
@@ -1774,26 +2154,38 @@ async function init() {
       }
     }
   }
+  await refreshClaimedFingerprints();
   syncForm();
   renderFiles();
   refreshHistoryCount();
 
-  // 拖放 & 剪贴板粘贴截图
+  // 拖放（支持整个文件夹多层子目录递归直拖）& 剪贴板粘贴截图友好提示
   const drop = $('drop');
   ['dragenter', 'dragover'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
   window.addEventListener('dragover', (e) => e.preventDefault());
-  window.addEventListener('drop', (e) => {
+  window.addEventListener('drop', async (e) => {
     e.preventDefault();
     drop.classList.remove('over');
-    if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+    const { files, truncated } = await collectDroppedEntries(e.dataTransfer);
+    if (truncated) showToast('单次最多导入 200 个文件，已截取前 200 个进行识别', '', null, 5000);
+    if (files.length) handleFiles(files);
   });
   window.addEventListener('paste', (e) => {
     const fs = e.clipboardData?.files;
-    if (fs && fs.length) { e.preventDefault(); handleFiles(fs); }
+    if (fs && fs.length) {
+      e.preventDefault();
+      handleFiles(fs);
+      return;
+    }
+    // 仅当焦点不在文本输入框中时，给出清晰的粘贴文件指引
+    const tag = (document.activeElement?.tagName || '').toUpperCase();
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !document.activeElement?.isContentEditable) {
+      showToast('剪贴板中未检测到截图数据；如需导入本地 PDF/OFD 文件或整个文件夹，请直接拖入窗口或按 Ctrl/Cmd+O 选择', '', null, 5000);
+    }
   });
 
-  // 修复异步文件选择（await Promise.all）
+  // 修复异步文件选择（await Promise.all）+ 新增文件夹整夹导入
   const openFilesDialog = async () => {
     if (!window.desk) return;
     const paths = await window.desk.pickFiles();
@@ -1802,8 +2194,70 @@ async function init() {
       handleFiles(files);
     }
   };
+  const openFolderDialog = async () => {
+    if (!window.desk?.pickFolder) return;
+    const entries = await window.desk.pickFolder();
+    if (entries && entries.length) {
+      const files = await Promise.all(entries.map(async (ent) => {
+        const f = await toNativeFile(ent.path);
+        if (ent.relDir) f._fromDir = ent.relDir;
+        return f;
+      }));
+      handleFiles(files);
+    }
+  };
 
   $('btnOpen').onclick = openFilesDialog;
+  if ($('btnOpenFolder')) $('btnOpenFolder').onclick = openFolderDialog;
+  if ($('btnToggleFiles')) {
+    $('btnToggleFiles').onclick = () => {
+      filesCollapsed = !filesCollapsed;
+      renderFiles();
+    };
+  }
+  const btnLayoutMenu = $('btnLayoutMenu');
+  const layoutPopover = $('layoutPopover');
+  if (btnLayoutMenu && layoutPopover) {
+    const positionLayoutPopover = () => {
+      const rect = btnLayoutMenu.getBoundingClientRect();
+      const popW = layoutPopover.offsetWidth || 248;
+      const popH = layoutPopover.offsetHeight || 190;
+      const margin = 8;
+      const left = Math.max(margin, Math.min(window.innerWidth - popW - margin, rect.right - popW));
+      const top = Math.max(margin, Math.min(window.innerHeight - popH - margin, rect.bottom + 6));
+      layoutPopover.style.left = `${Math.round(left)}px`;
+      layoutPopover.style.top = `${Math.round(top)}px`;
+    };
+    btnLayoutMenu.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = layoutPopover.classList.contains('hidden');
+      layoutPopover.classList.toggle('hidden');
+      if (willOpen) positionLayoutPopover();
+    };
+    layoutPopover.onclick = (e) => e.stopPropagation();
+    document.addEventListener('click', () => layoutPopover.classList.add('hidden'));
+    window.addEventListener('resize', () => {
+      if (!layoutPopover.classList.contains('hidden')) positionLayoutPopover();
+    });
+  }
+  if ($('btnCancelExport')) $('btnCancelExport').onclick = () => $('exportOverlay')?.classList.add('hidden');
+  if ($('btnCancelExportX')) $('btnCancelExportX').onclick = () => $('exportOverlay')?.classList.add('hidden');
+  if ($('exportOverlay')) $('exportOverlay').onclick = (e) => { if (e.target === $('exportOverlay')) $('exportOverlay').classList.add('hidden'); };
+  if ($('btnConfirmExport')) $('btnConfirmExport').onclick = confirmExportModal;
+  window.addEventListener('keydown', (e) => {
+    const expOv = $('exportOverlay');
+    if (expOv && !expOv.classList.contains('hidden')) {
+      if (e.key === 'Escape') { expOv.classList.add('hidden'); return; }
+      if (e.key === 'Enter' && document.activeElement?.tagName !== 'BUTTON') {
+        e.preventDefault();
+        confirmExportModal();
+      }
+      return;
+    }
+    if (e.key === 'Escape' && layoutPopover && !layoutPopover.classList.contains('hidden')) {
+      layoutPopover.classList.add('hidden');
+    }
+  });
   if ($('btnOnboardOpen')) $('btnOnboardOpen').onclick = openFilesDialog;
   if ($('btnOnboardDemo')) $('btnOnboardDemo').onclick = loadDemo;
   $('btnCancelImport').onclick = () => { if (importAbortController) importAbortController.abort(); };
@@ -1858,12 +2312,12 @@ async function init() {
   $('btnPrintDoc').onclick = () => printDocs([activeDoc]);
   $('btnExportDoc').onclick = () => exportSingleDoc(activeDoc);
   $('btnOpenDoc').onclick = () => {
-    if (!ensureCanExport()) return;
+    if (!ensureCanExport([activeDoc])) return;
     const doc = DOC_LIST.find((d) => d.id === activeDoc);
     window.desk?.preview(toHtml(renderDoc(activeDoc, state)), doc.orientation, doc.name, `${fileBase(doc.name)}.pdf`);
   };
-  $('btnPrintAll').onclick = () => printDocs(getExportableDocs(false).map((d) => d.id));
-  $('btnExportAll').onclick = exportAllDocs;
+  $('btnPrintAll').onclick = () => openExportModal('print');
+  $('btnExportAll').onclick = () => openExportModal('export');
 
   // 原票并排对照视图控制
   $('btnBackDoc').onclick = closeViewer;
@@ -1894,11 +2348,12 @@ async function init() {
   if (window.desk?.onMenuAction) {
     window.desk.onMenuAction((action) => {
       if (action === 'open-files') openFilesDialog();
+      else if (action === 'open-folder') openFolderDialog();
       else if (action === 'new-trip') resetAll();
       else if (action === 'save-record') saveCurrentRecord();
       else if (action === 'open-history') openHistoryDrawer();
-      else if (action === 'print-all') printDocs(getExportableDocs(false).map((d) => d.id));
-      else if (action === 'export-all') exportAllDocs();
+      else if (action === 'print-all') openExportModal('print');
+      else if (action === 'export-all') openExportModal('export');
       else if (action === 'undo') performUndo();
       else if (action === 'load-demo') loadDemo();
       else if (action === 'clear-all-data') clearAllLocalData();

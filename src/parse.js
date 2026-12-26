@@ -607,6 +607,37 @@ function extractInvoiceDate(text) {
   return m ? mkIso(m[1], m[2], m[3]) : '';
 }
 
+export function extractBuyerName(text) {
+  const t = normalizeText(text);
+  const patterns = [
+    /购\s*买?\s*方(?:信息)?[^\n销]{0,16}?名\s*称\s*[:：]?\s*([^\n]{2,48})/,
+    /购\s*名\s*称\s*[:：]?\s*([^\n]{2,48})/,
+    /发票抬头\s*[:：]\s*([^\n]{2,48})/,
+  ];
+  for (const re of patterns) {
+    const m = t.match(re);
+    if (!m) continue;
+    const raw = m[1]
+      .replace(/\s*(?:销\s*售?\s*方|销\s*名\s*称|统一社会信用代码|纳税人识别号|税\s*号|开票日期|地址|电话|开户行).*$/, '')
+      .replace(/^[:：\s]+|[:：\s]+$/g, '')
+      .replace(/\s+/g, '');
+    if (raw.length >= 2 && !/^(?:名称|信息|购买方|销售方|统一社会信用代码|纳税人识别号)$/.test(raw)) {
+      return raw;
+    }
+  }
+  return '';
+}
+
+function detectTrainStudentFlag(text) {
+  const t = normalizeText(text)
+    .replace(/黔东南理工职业学院|黔东南州工业学校|黔东南技师学院/g, ' ')
+    .replace(/[\u4e00-\u9fa5]{0,4}(?:大学|学院|学校|小学|中学|医学|科学|文学|教学|办学|同学|学者|学会|学术)/g, ' ');
+  if (/学生优惠|学生票|学生减价|学生(?:二等|一等|硬座|硬卧|软卧|无座)|惠\s*学|网\s*学/.test(t)) return true;
+  if (/[（(【\[]\s*学\s*[）)】\]]/.test(t)) return true;
+  if (/(?:二等座|一等座|硬座|硬卧|软卧|无座|元)\s+学(?:\s|$|[（(])/.test(t)) return true;
+  return false;
+}
+
 export function extractTrain(text) {
   const t = normalizeText(text);
   const amounts = extractAmounts(t);
@@ -680,12 +711,14 @@ export function extractTrain(text) {
     if (cities.length >= 2) { from = cities[0]; to = cities[1]; }
   }
 
-  // 座位号与乘车人（辅助多人合单去重消歧与职级自动绑定）
+  // 座位号、乘车人与学生票标识（辅助多人合单去重消歧、职级自动绑定及随行学生自动归类）
   const seatNo = firstMatch(t, /(\d{1,2}车\d{1,3}[A-Fa-f]?号)/) || '';
   const passenger =
     firstMatch(t, /\d{6}\*+\d{4}\s*([\u4e00-\u9fa5]{2,4})/) ||
     firstMatch(t, /(?:乘车人|旅客姓名|姓名)[:：]?\s*([\u4e00-\u9fa5*＊]{2,4})/) ||
     '';
+  const isStudent = detectTrainStudentFlag(t);
+  const buyer = extractBuyerName(t);
 
   // 票价：优先取 "票价" 标签或 ¥ 金额
   const amount = pickAmount(amounts, ['票价', '价税合计', '小写', '合计']);
@@ -699,10 +732,12 @@ export function extractTrain(text) {
     time,
     invoiceDate,
     invoiceNo,
+    buyer,
     trainNo: tn || '',
     seatClass: seat,
     seatNo,
     passenger,
+    isStudent,
     from,
     to,
     amount,
@@ -881,6 +916,7 @@ export function extractPlane(text, fileName = '') {
     time,
     invoiceDate,
     invoiceNo,
+    buyer: extractBuyerName(t),
     flight: flight ? flight.replace(/\s/g, '') : '',
     seatClass: cls,
     passenger,
@@ -1096,6 +1132,7 @@ export function extractLodging(text, fileName = '') {
     checkOut,
     invoiceDate,
     invoiceNo,
+    buyer: extractBuyerName(t),
     orderNo,
     nights,
     cities,
@@ -1214,6 +1251,9 @@ export function extractGeneric(text) {
     invoiceDate,
     cities: findCities(cleanT),
     invoiceNo: extractInvoiceNo(t),
+    buyer: extractBuyerName(t),
+    seller: firstMatch(t, /销\s*售?\s*方(?:信息)?[^\n购]{0,16}?名\s*称\s*[:：]?\s*([^\n]{2,40})/) || '',
+    taxAmount: pickAmount(amounts, ['增值税税额', '税额']),
     item: firstMatch(t, /\*([^*]{2,24})\*/) || firstMatch(t, /(?:货物或应税劳务|项目名称?)[:：]?\s*([^\n]{2,24})/) || '',
   };
 }
@@ -1635,47 +1675,81 @@ function rotateCanvas(canvas, deg) {
   return c;
 }
 
-async function blobToDataUrl(blob, maxSide = 1400) {
+async function blobToDataUrl(blob, maxSide = 2200, quality = 0.94) {
+  let bitmap = null;
+  let c = null;
   try {
-    const bitmap = await createImageBitmap(blob);
+    bitmap = await loadOrientedBitmap(blob);
     const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
     const w = Math.max(1, Math.round(bitmap.width * scale));
     const h = Math.max(1, Math.round(bitmap.height * scale));
-    const c = document.createElement('canvas');
+    c = document.createElement('canvas');
     c.width = w; c.height = h;
     const ctx = c.getContext('2d');
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
     ctx.drawImage(bitmap, 0, 0, w, h);
-    if (bitmap.close) bitmap.close();
-    return c.toDataURL('image/jpeg', 0.88);
+    return c.toDataURL('image/jpeg', quality);
   } catch {
     return '';
+  } finally {
+    try { if (bitmap?.close) bitmap.close(); } catch { /* ignore */ }
+    if (c) { c.width = 0; c.height = 0; }
+  }
+}
+
+async function loadOrientedBitmap(blob) {
+  try {
+    return await createImageBitmap(blob, { imageOrientation: 'from-image' });
+  } catch {
+    return await createImageBitmap(blob);
   }
 }
 
 export async function ocrImage(blob, onProgress) {
-  const bitmap = await createImageBitmap(blob);
+  const bitmap = await loadOrientedBitmap(blob);
   const canvas = await scaleImage(bitmap);
+  // 缩小版探测画布（maxSide=1100）用于歪拍照片快速判定旋转角度，再仅对胜出角度跑高清识别
+  const probeCanvas = await scaleImage(bitmap, 1100, 600);
   if (bitmap.close) bitmap.close();
-  const worker = await getOCR(onProgress);
-  const r0 = await worker.recognize(canvas);
-  let text = r0.data.text || '';
-  const conf0 = r0.data.confidence || 0;
-  // 若中文稀少或置信度过低（疑似横置/倒置照片），自动试转 90/270/180 度取最优
-  const needsRotate = (cjkCount(text) < 10 || conf0 < 45) && text.replace(/\s/g, '').length > 6;
-  if (needsRotate) {
-    let best = text;
-    let bestScore = cjkCount(text) * (0.5 + conf0 / 100);
-    for (const deg of [90, 270, 180]) {
-      const rc = rotateCanvas(canvas, deg);
-      const r = await worker.recognize(rc);
-      const t = r.data.text || '';
-      const sc = cjkCount(t) * (0.5 + (r.data.confidence || 0) / 100);
-      if (sc > bestScore) { bestScore = sc; best = t; }
+  try {
+    const worker = await getOCR(onProgress);
+    const r0 = await worker.recognize(canvas);
+    let text = r0.data.text || '';
+    const conf0 = r0.data.confidence || 0;
+    // 若中文稀少或置信度过低（疑似横置/倒置照片），先用缩小版快速探测 90/270/180 最佳角度
+    const needsRotate = (cjkCount(text) < 10 || conf0 < 45) && text.replace(/\s/g, '').length > 6;
+    if (needsRotate) {
+      let bestDeg = 0;
+      let bestScore = cjkCount(text) * (0.5 + conf0 / 100);
+      for (const deg of [90, 270, 180]) {
+        const rc = rotateCanvas(probeCanvas, deg);
+        try {
+          const r = await worker.recognize(rc);
+          const t = r.data.text || '';
+          const sc = cjkCount(t) * (0.5 + (r.data.confidence || 0) / 100);
+          if (sc > bestScore) { bestScore = sc; bestDeg = deg; }
+        } finally {
+          rc.width = 0; rc.height = 0;
+        }
+      }
+      if (bestDeg !== 0) {
+        const hiRes = rotateCanvas(canvas, bestDeg);
+        try {
+          const rHi = await worker.recognize(hiRes);
+          const tHi = rHi.data.text || '';
+          if (cjkCount(tHi) >= cjkCount(text) || (rHi.data.confidence || 0) > conf0) {
+            text = tHi;
+          }
+        } finally {
+          hiRes.width = 0; hiRes.height = 0;
+        }
+      }
     }
-    text = best;
+    return text;
+  } finally {
+    canvas.width = 0; canvas.height = 0;
+    probeCanvas.width = 0; probeCanvas.height = 0;
   }
-  return text;
 }
 
 let pdfjs = null;
@@ -1701,7 +1775,7 @@ export async function extractPdfText(bytes) {
   return { pdf, pages };
 }
 
-export async function renderPdfPage(pdf, pageNo, scale = 2.0) {
+export async function renderPdfPage(pdf, pageNo, scale = 2.4) {
   const page = await pdf.getPage(pageNo);
   const base = page.getViewport({ scale: 1 });
   scale = Math.min(scale, 2400 / Math.max(base.width, base.height));
@@ -1710,9 +1784,14 @@ export async function renderPdfPage(pdf, pageNo, scale = 2.0) {
   canvas.width = viewport.width; canvas.height = viewport.height;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  await page.render({ canvasContext: ctx, viewport }).promise;
-  const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
-  return blob;
+  try {
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+    return blob;
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 function uint8ToBase64(u8) {
@@ -1766,10 +1845,10 @@ export async function processFile(file, { onProgress, signal } = {}) {
       const pageItems = [];
       const pagePreviewMap = {};
       let ocrPagesDone = 0;
-      // 始终渲染第 1 页用于原票并排对照与发票拼版附件
+      // 始终渲染第 1 页用于原票并排对照与高清可扫码发票拼版（2200px / JPEG 0.94）
       try {
-        const p1Blob = await renderPdfPage(pdf, 1, 1.8);
-        result.previewUrl = await blobToDataUrl(p1Blob, 1400);
+        const p1Blob = await renderPdfPage(pdf, 1, 2.4);
+        result.previewUrl = await blobToDataUrl(p1Blob, 2200, 0.94);
         pagePreviewMap[1] = result.previewUrl;
         let p1Text = pages[0]?.text || '';
         if (pages[0] && pages[0].needsOcr) {
@@ -1795,8 +1874,8 @@ export async function processFile(file, { onProgress, signal } = {}) {
             result.ocrTruncated = true;
             continue;
           }
-          const blob = await renderPdfPage(pdf, p.page, 1.8);
-          pagePreviewMap[p.page] = await blobToDataUrl(blob, 1400);
+          const blob = await renderPdfPage(pdf, p.page, 2.4);
+          pagePreviewMap[p.page] = await blobToDataUrl(blob, 2200, 0.94);
           const t = await ocrImage(blob, onProgress);
           pt = pt ? `${pt}\n${t}` : t;
           result.ocr = true;
@@ -1817,8 +1896,8 @@ export async function processFile(file, { onProgress, signal } = {}) {
             let pUrl = pagePreviewMap[firstPage] || '';
             if (!pUrl) {
               try {
-                const blob = await renderPdfPage(pdf, firstPage, 1.8);
-                pUrl = await blobToDataUrl(blob, 1400);
+                const blob = await renderPdfPage(pdf, firstPage, 2.4);
+                pUrl = await blobToDataUrl(blob, 2200, 0.94);
               } catch { /* ignore preview render error */ }
             }
             subTickets.push({
@@ -1842,7 +1921,7 @@ export async function processFile(file, { onProgress, signal } = {}) {
       result.pages = 1;
     } else if (['jpg', 'jpeg', 'png', 'bmp', 'webp', 'tif', 'tiff'].includes(ext)) {
       result.pages = 1;
-      result.previewUrl = await blobToDataUrl(file, 1400);
+      result.previewUrl = await blobToDataUrl(file, 2200, 0.94);
       if (signal?.aborted) throw new Error('已取消处理');
       result.text = await ocrImage(file, onProgress);
       result.ocr = true;

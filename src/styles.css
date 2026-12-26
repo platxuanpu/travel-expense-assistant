@@ -102,7 +102,105 @@ body.platform-mac #topbar { padding-left: 84px; }
   background: #f1f5f9; color: var(--muted); border: 1px solid var(--line);
 }
 .ready-badge.ok { background: #ecfdf5; color: var(--ok); border-color: #a7f3d0; }
+.ready-badge.pre-ok { background: #e0f2fe; color: #0369a1; border-color: #7dd3fc; cursor: pointer; }
 .ready-badge.err { background: var(--err-bg); color: var(--err); border-color: var(--err-bd); cursor: pointer; }
+
+/* 渐进披露高级抽屉与版式弹出层 */
+.adv-drawer {
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fafbfd;
+}
+.adv-drawer > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  user-select: none;
+}
+.adv-drawer > summary::-webkit-details-marker { display: none; }
+.adv-drawer > summary:hover { background: var(--primary-soft); border-radius: 7px; }
+.adv-drawer[open] > summary { border-bottom: 1px solid var(--line-soft); border-radius: 7px 7px 0 0; }
+.adv-badge {
+  font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 99px;
+  background: var(--primary-soft); color: var(--primary);
+}
+.adv-body { padding: 8px 9px 10px; display: flex; flex-direction: column; gap: 7px; }
+.planned-modes-box {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 6px 8px; border-radius: 6px; background: #fff; border: 1px dashed var(--line);
+}
+.pm-row { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+
+.layout-pop-wrap { position: relative; }
+.layout-popover {
+  position: fixed; top: 0; left: 0; z-index: 90;
+  width: 248px; max-width: calc(100vw - 16px); background: #fff; border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, .18);
+  padding: 10px 12px; display: flex; flex-direction: column; gap: 8px;
+}
+.lp-title { font-size: 12px; font-weight: 700; color: var(--text); border-bottom: 1px solid var(--line-soft); padding-bottom: 5px; }
+.lp-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+.lp-item select {
+  font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line);
+  border-radius: 6px; background: #fff; color: var(--text); max-width: 140px;
+}
+.lp-chk { padding-top: 4px; border-top: 1px dashed var(--line-soft); font-size: 11.5px !important; }
+
+/* 行程卡片更多字段折叠条 */
+.leg-more-toggle {
+  align-self: flex-start; border: none; background: transparent; color: var(--primary);
+  font-size: 11px; padding: 1px 2px; cursor: pointer;
+}
+.leg-more-toggle:hover { text-decoration: underline; }
+.card-row.leg-r3.collapsed { display: none; }
+
+/* 打印/导出前勾选确认与 5 秒自检弹窗 */
+.export-modal {
+  width: min(680px, 94vw); background: #fff; border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, .26); border: 1px solid var(--line);
+  overflow: hidden;
+}
+.export-grid {
+  display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 0; border-bottom: 1px solid var(--line-soft);
+}
+.export-col { padding: 14px 16px; display: flex; flex-direction: column; gap: 9px; }
+.export-checklist-col { background: #f8fafd; border-left: 1px solid var(--line-soft); }
+.export-sec-title { font-size: 12.5px; font-weight: 700; color: var(--text); }
+.export-checks { display: flex; flex-direction: column; gap: 7px; }
+.export-checks .chk { font-size: 12.5px !important; }
+.export-checks .doc-tag { font-size: 10.5px; color: var(--muted); margin-left: 4px; }
+.export-extra {
+  margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--line);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.export-checklist {
+  margin: 0; padding: 0; list-style: none;
+  display: flex; flex-direction: column; gap: 7px; font-size: 12px; line-height: 1.5;
+}
+.export-checklist li {
+  padding: 6px 8px; border-radius: 7px; background: #fff; border: 1px solid var(--line-soft); color: var(--text);
+}
+.export-checklist li.chk-urgent {
+  background: var(--err-bg); border-color: var(--err-bd); color: var(--err); font-weight: 600;
+}
+.export-checklist li.chk-warn {
+  background: var(--warn-bg); border-color: var(--warn-bd); color: var(--warn);
+}
+.export-checklist li.chk-ok {
+  background: #ecfdf5; border-color: #a7f3d0; color: var(--ok);
+}
+@media (max-width: 640px) {
+  .export-grid { grid-template-columns: 1fr; }
+  .export-checklist-col { border-left: none; border-top: 1px solid var(--line-soft); }
+}
 
 /* 主三栏布局（彻底消除横向溢出和裁切） */
 #layout {
@@ -279,15 +377,37 @@ body.platform-mac #topbar { padding-left: 84px; }
   display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
 }
 
+.files-bar {
+  margin: 7px 13px 0;
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.files-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #f8fafd;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.files-toggle:hover { border-color: var(--primary); background: var(--primary-soft); }
 .files {
-  padding: 8px 13px 0;
+  padding: 6px 13px 0;
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 31%;
+  max-height: 220px;
   overflow-y: auto;
   flex-shrink: 0;
 }
+.files.collapsed { display: none; }
 .fcard {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto auto auto;
@@ -403,12 +523,20 @@ body.platform-mac #topbar { padding-left: 84px; }
 .doc-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 6px;
   padding: 6px 12px; border-bottom: 1px solid var(--line); background: #fff;
-  flex-shrink: 0; flex-wrap: nowrap; overflow-x: auto;
+  flex-shrink: 0; flex-wrap: nowrap; overflow: hidden;
 }
-.doc-tabs { display: flex; gap: 3px; flex-shrink: 0; }
+.doc-tabs {
+  display: flex; gap: 3px; flex: 1 1 auto; min-width: 0;
+  flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin;
+  padding-bottom: 1px;
+}
+.doc-tabs::-webkit-scrollbar { height: 4px; }
+.doc-tabs::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 99px; }
+.doc-tabs::-webkit-scrollbar-track { background: transparent; }
 .doc-tabs button {
   padding: 4px 9px; font-size: 12px; border-radius: 6px;
   border: 1px solid transparent; background: transparent; color: var(--muted);
+  white-space: nowrap; flex-shrink: 0;
 }
 .doc-tabs button:hover { background: #f1f5f9; color: var(--text); }
 .doc-tabs button.on { background: var(--primary); color: #fff; font-weight: 500; }
