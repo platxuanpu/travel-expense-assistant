@@ -36,8 +36,17 @@ test('batch11.migrate: 新版已产生 draft.json 与新记录时，仍须增量
     fs.writeFileSync(path.join(oldDir, 'records', 'rec_old_1', 'files', 'f1_ticket.pdf'), 'OLD_PDF_BYTES');
 
     writeJson(path.join(oldDir, 'records', 'rec_no_idx', 'record.json'), {
-      id: 'rec_no_idx', title: '示例乙 · 北京', total: 2400, updatedAt: '2026-12-05T10:00:00Z',
-      state: { travelers: '示例乙', start: '2026-12-05', end: '2026-12-07', files: [{ id: 'f2' }] },
+      id: 'rec_no_idx', title: '示例乙 · 北京', total: 2400, reimbStatus: 'pending', updatedAt: '2026-12-05T10:00:00Z',
+      state: {
+        travelers: '示例乙',
+        students: '学生甲',
+        destination: '北京市',
+        purpose: '参加学术年会',
+        fundProject: '省级教改课题',
+        start: '2026-12-05',
+        end: '2026-12-07',
+        files: [{ id: 'f2' }],
+      },
     });
 
     writeJson(path.join(oldDir, 'records', 'rec_same', 'record.json'), {
@@ -74,10 +83,16 @@ test('batch11.migrate: 新版已产生 draft.json 与新记录时，仍须增量
     assert.equal(readJson(path.join(newDir, 'records', 'rec_same', 'record.json')).title, '新版本已修改标题');
     assert.ok(fs.existsSync(path.join(oldDir, 'records', 'rec_old_1', 'record.json')), '绝不得删除旧目录');
 
-    // 验证 index.json 含全部 4 条且按 updatedAt 降序
+    // 验证 index.json 含全部 4 条且按 updatedAt 降序，兜底重建记录含完整扩展字段
     const mergedIdx = readJson(path.join(newDir, 'records', 'index.json'));
     assert.deepEqual(mergedIdx.map((x) => x.id), ['rec_new', 'rec_same', 'rec_no_idx', 'rec_old_1']);
     assert.equal(mergedIdx.find((x) => x.id === 'rec_same').title, '新版本已修改标题');
+    const noIdxMeta = mergedIdx.find((x) => x.id === 'rec_no_idx');
+    assert.equal(noIdxMeta.travelers, '示例乙、学生甲');
+    assert.equal(noIdxMeta.destination, '北京市');
+    assert.equal(noIdxMeta.purpose, '参加学术年会');
+    assert.equal(noIdxMeta.fundProject, '省级教改课题');
+    assert.equal(noIdxMeta.reimbStatus, 'pending');
     assert.ok(fs.existsSync(path.join(newDir, MIGRATION_MARKER)));
 
     // 模拟用户清空 records 后再次启动：绝不得死灰复燃

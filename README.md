@@ -203,7 +203,7 @@
 # 1. 安装依赖（自动同步离线 OCR / PDF CMap 资产到 src/vendor）
 npm install
 
-# 2. 运行全量自动化测试（当前 58/58 全部通过）
+# 2. 运行全量自动化测试（当前 60/60 全部通过）
 npm test
 
 # 3. 启动桌面应用
@@ -238,7 +238,7 @@ TripExpense-Assistant/
 │   ├── guide-video-cover.jpg    上手演示视频封面图
 │   └── 3set.MOV                 23 秒三步上手演示视频（1080P）
 ├── scripts/vendor.js            离线运行时资产（Tesseract / pdf.js / CMap / fflate）同步与校验
-├── test/                        12 组 58 项全链路自动化回归测试（含 1,008 次 46 号文全表矩阵校验）
+├── test/                        12 组 60 项全链路自动化回归测试（含 1,008 次 46 号文全表矩阵校验）
 ├── build/                       macOS (.icns) 与 Windows (.ico) 应用图标
 └── .github/workflows/release.yml GitHub Actions 双端自动测试与 Tag 发布工作流
 ```

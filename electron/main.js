@@ -15,6 +15,12 @@ const SRC_DIR = path.resolve(path.join(__dirname, '..', 'src'));
 const TEMP_PREFIXES = ['tea-pdf-', 'tea-view-', 'tea-print-', 'tea-doc-'];
 
 app.setName(APP_NAME);
+// 显式固定 userData 目录，消除 Electron 对 productName 与 app.setName() 的初始化时序耦合，永久防止未来目录漂移
+try {
+  app.setPath('userData', path.join(app.getPath('appData'), APP_NAME));
+} catch {
+  // ignore
+}
 
 let mainWindow = null;
 // S-2 安全白名单：仅允许 file:read 读取用户通过系统文件对话框显式选择过的路径

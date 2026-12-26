@@ -9,7 +9,12 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const LEGACY_USERDATA_NAMES = ['黔东南理工差旅报销助手', 'travel-expense-assistant'];
+const LEGACY_USERDATA_NAMES = [
+  '黔东南理工差旅报销助手',
+  'QDNPC-TripExpense',
+  '出差报销助手',
+  'travel-expense-assistant',
+];
 const MIGRATION_MARKER = '.migrated-from-legacy-v2.json';
 
 function writeJsonAtomic(filePath, data) {
@@ -41,8 +46,14 @@ function summarizeRecordFallback(id, rec) {
   const st = rec?.state || {};
   return {
     id,
-    title: rec?.title || id,
-    travelers: [st.travelers, st.companions].map((s) => String(s || '').trim()).filter(Boolean).join('、'),
+    title: rec?.title || '未命名差旅单',
+    travelers: [st.travelers, st.companions, st.students].map((s) => String(s || '').trim()).filter(Boolean).join('、'),
+    destination: st.destination || '',
+    purpose: st.purpose || '',
+    fundProject: st.fundProject || '',
+    reimbStatus: rec?.reimbStatus || st.reimbStatus || 'pending',
+    returnNote: st.returnNote || '',
+    paidDate: st.paidDate || '',
     start: st.start || '',
     end: st.end || '',
     total: Number(rec?.total) || 0,
