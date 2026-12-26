@@ -2,6 +2,13 @@
 
 本项目遵循 [语义化版本](https://semver.org/) 规范。
 
+## [2.4.1] - 2026-12-26
+
+### 品牌更名与发布资产统一
+- **项目与软件全面更名**：项目名称统一为 **TripExpense Assistant**（中文名：**出差报销助手**），软件名称与双端安装包统一命名为 **`QDNPC-TripExpense`**（macOS `arm64/x64` DMG、Windows `x64` Setup/Portable），应用标识符更新为 `edu.qdnpc.tripexpense`。
+- **仓库地址与首页焕新**：GitHub 仓库路径迁移至 `platxuanpu/TripExpense-Assistant`（旧地址自动重定向），同步更新 `docs/screenshot.png` 最新界面截图、一页看懂使用指南海报（`docs/image.png`）与 23 秒快速上手演示视频（`docs/3set.MOV`）及新版 README 排版。
+- **说明**：因 `APP_NAME` 变更，macOS/Windows 默认本地数据目录名称将随软件名更新，原目录下的历史报销记录不会被删除。
+
 ## [2.4.0] - 2026-12-26
 
 ### 事前事后工作流闭环与高校角色核算升级

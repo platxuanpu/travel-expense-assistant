@@ -1,12 +1,12 @@
 {
   "name": "travel-expense-assistant",
   "productName": "QDNPC-TripExpense",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "TripExpense Assistant（出差报销助手 / QDNPC-TripExpense）— 差旅票据离线识别与报销单据自动生成桌面工具（技术开发：教育技术与信息中心）",
   "main": "electron/main.js",
   "author": {
     "name": "教育技术与信息中心",
-    "url": "https://github.com/platxuanpu/travel-expense-assistant"
+    "url": "https://github.com/platxuanpu/TripExpense-Assistant"
   },
   "license": "MIT",
   "private": false,
@@ -100,12 +100,12 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/platxuanpu/travel-expense-assistant.git"
+    "url": "https://github.com/platxuanpu/TripExpense-Assistant.git"
   },
   "bugs": {
-    "url": "https://github.com/platxuanpu/travel-expense-assistant/issues"
+    "url": "https://github.com/platxuanpu/TripExpense-Assistant/issues"
   },
-  "homepage": "https://github.com/platxuanpu/travel-expense-assistant#readme",
+  "homepage": "https://github.com/platxuanpu/TripExpense-Assistant#readme",
   "keywords": [
     "差旅报销",
     "黔东南理工",

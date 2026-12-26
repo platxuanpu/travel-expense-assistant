@@ -11,10 +11,10 @@
 <sub>技术开发：教育技术与信息中心 · 纯本机离线运行 · 数据不出本机</sub>
 
 <p>
-  <a href="https://github.com/platxuanpu/travel-expense-assistant/releases/latest">
-    <img src="https://img.shields.io/github/v/release/platxuanpu/travel-expense-assistant?style=flat-square&color=1b568e&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" alt="Latest Release" />
+  <a href="https://github.com/platxuanpu/TripExpense-Assistant/releases/latest">
+    <img src="https://img.shields.io/github/v/release/platxuanpu/TripExpense-Assistant?style=flat-square&color=1b568e&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" alt="Latest Release" />
   </a>
-  <a href="https://github.com/platxuanpu/travel-expense-assistant/releases/latest">
+  <a href="https://github.com/platxuanpu/TripExpense-Assistant/releases/latest">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-2f855a?style=flat-square" alt="Platform" />
   </a>
   <img src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%A8%A1%E5%BC%8F-%E7%BA%AF%E6%9C%AC%E6%9C%BA%E7%A6%BB%E7%BA%BF-0f766e?style=flat-square" alt="Offline" />
@@ -38,9 +38,9 @@
 ---
 
 <div align="center">
-  <img src="docs/screenshot.png" alt="TripExpense Assistant（出差报销助手）v2.4.0 工作台界面" width="100%" />
+  <img src="docs/screenshot.png" alt="TripExpense Assistant（出差报销助手）v2.4.1 工作台界面" width="100%" />
   <br />
-  <sub>▲ <b>v2.4.0 实机工作台界面</b>：左侧核心信息渐进披露 · 中间整夹拖入与快速核对 · 右侧 5 套单据实时预览、缩放与版式配置</sub>
+  <sub>▲ <b>v2.4.1 实机工作台界面</b>：左侧核心信息渐进披露 · 中间整夹拖入与快速核对 · 右侧 5 套单据实时预览、缩放与版式配置</sub>
 </div>
 
 ---
@@ -62,7 +62,7 @@
         <img src="docs/guide-video-cover.jpg" alt="三步上手演示视频预览封面" width="100%" />
       </a>
       <p align="center">
-        <a href="https://github.com/platxuanpu/travel-expense-assistant/raw/main/docs/3set.MOV">
+        <a href="https://github.com/platxuanpu/TripExpense-Assistant/raw/main/docs/3set.MOV">
           <img src="https://img.shields.io/badge/%E2%96%B6%20%E4%B8%8B%E8%BD%BD%20%2F%20%E6%92%AD%E6%94%BE%E6%BC%94%E7%A4%BA%E8%A7%86%E9%A2%91-3set.MOV%20(1080P%20%C2%B7%2019MB)-c0392b?style=for-the-badge" alt="下载或播放 3set.MOV" />
         </a>
         <br />
@@ -151,7 +151,7 @@
 
 ## 下载与安装
 
-前往 [**Releases 最新版本页面**](https://github.com/platxuanpu/travel-expense-assistant/releases/latest) 下载对应平台安装包（均附 `SHA256SUMS.txt` 校验文件）：
+前往 [**Releases 最新版本页面**](https://github.com/platxuanpu/TripExpense-Assistant/releases/latest) 下载对应平台安装包（均附 `SHA256SUMS.txt` 校验文件）：
 
 | 平台 | 安装包命名格式 | 适用说明 |
 | :--- | :--- | :--- |
@@ -216,7 +216,7 @@ npm run dist:win   # Windows x64 Setup + Portable
 <summary><b>📁 查看项目目录结构</b></summary>
 
 ```text
-travel-expense-assistant/
+TripExpense-Assistant/
 ├── electron/                    主进程、安全协议、原生菜单、PDF打印/合并导出、原票磁盘托管与持久化
 ├── src/
 │   ├── index.html               三栏工作台、渐进披露高级抽屉与自检弹窗
@@ -231,7 +231,7 @@ travel-expense-assistant/
 │   ├── forms.js                 五套标准单据 HTML 模板（CSS 隔离合并打印与 2200px 2-up 拼版）
 │   └── assets/logo.svg          应用矢量图标
 ├── docs/
-│   ├── screenshot.png           v2.4.0 最新实机界面截图
+│   ├── screenshot.png           v2.4.1 最新实机界面截图
 │   ├── image.png                一页看懂 · 三步上手高清指南海报
 │   ├── guide-video-cover.jpg    上手演示视频封面图
 │   └── 3set.MOV                 23 秒三步上手演示视频（1080P）
