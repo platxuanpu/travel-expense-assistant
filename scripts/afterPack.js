@@ -16,7 +16,7 @@ exports.default = async function afterPack(context) {
 
   const appName = `${context.packager.appInfo.productFilename}.app`;
   const appPath = path.join(context.appOutDir, appName);
-  const appId = context.packager.appInfo.id || 'edu.qdnst.travel';
+  const appId = context.packager.appInfo.id || 'edu.qdnpc.tripexpense';
 
   console.log(`  • ad-hoc re-signing macOS bundle  app=${appPath} id=${appId}`);
   // 清除可能存在的扩展属性（如外置磁盘 FinderInfo），避免 codesign 报 resource fork 错误

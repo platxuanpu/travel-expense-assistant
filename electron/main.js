@@ -5,7 +5,9 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { pathToFileURL } = require('url');
 
-const APP_NAME = '黔东南理工差旅报销助手';
+const APP_NAME = '出差报销助手';
+const APP_TITLE = 'TripExpense Assistant（出差报销助手）';
+const APP_PACKAGE = 'QDNPC-TripExpense';
 const APP_ORG = '教育技术与信息中心';
 const PKG_VERSION = require('../package.json').version;
 const SCHEME = 'app';
@@ -97,8 +99,9 @@ function showAboutDialog() {
   dialog.showMessageBox(mainWindow || undefined, {
     type: 'info',
     title: `关于 ${APP_NAME}`,
-    message: `${APP_NAME} v${PKG_VERSION}`,
+    message: `${APP_TITLE} v${PKG_VERSION}`,
     detail: [
+      `软件名称：${APP_PACKAGE}`,
       `技术开发：${APP_ORG}`,
       '政策版本：QDNST-2024.46-v2.1（依据黔东南财行〔2024〕46号，2024-09-25生效）',
       '离线运行说明：应用不发起网络请求，OCR 模型与 PDF 字体资源均内置随应用本地加载；草稿与历史记录存放于本机应用数据目录，可在历史记录面板一键彻底清除。',

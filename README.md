@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="src/assets/logo.svg" width="76" height="76" alt="黔东南理工差旅报销助手 Logo" />
+<img src="src/assets/logo.svg" width="76" height="76" alt="TripExpense Assistant Logo" />
 
-# 黔东南理工差旅报销助手
+# TripExpense Assistant
+
+### 出差报销助手 · `QDNPC-TripExpense`
 
 **把手机和电脑里的杂乱发票、12306 压缩包、通知文档一把拖进来，3 分钟核对完毕，一键生成可直接打印交财务的全套标准报销单据。**
 
@@ -36,7 +38,7 @@
 ---
 
 <div align="center">
-  <img src="docs/screenshot.png" alt="黔东南理工差旅报销助手 v2.4.0 工作台界面" width="100%" />
+  <img src="docs/screenshot.png" alt="TripExpense Assistant（出差报销助手）v2.4.0 工作台界面" width="100%" />
   <br />
   <sub>▲ <b>v2.4.0 实机工作台界面</b>：左侧核心信息渐进披露 · 中间整夹拖入与快速核对 · 右侧 5 套单据实时预览、缩放与版式配置</sub>
 </div>
@@ -49,7 +51,7 @@
   <tr>
     <td width="52%" valign="top" align="center">
       <a href="docs/image.png">
-        <img src="docs/image.png" alt="差旅报销助手一页看懂使用指南海报" width="100%" />
+        <img src="docs/image.png" alt="TripExpense Assistant（出差报销助手）一页看懂使用指南海报" width="100%" />
       </a>
       <br />
       <sub>📌 点击查看高清一图速览海报（<code>docs/image.png</code>）</sub>
@@ -153,10 +155,10 @@
 
 | 平台 | 安装包命名格式 | 适用说明 |
 | :--- | :--- | :--- |
-| **macOS (Apple Silicon)** | `QDNST-TravelExpense-x.y.z-mac-arm64.dmg` | M1 / M2 / M3 / M4 / M5 及后续芯片，拖入「应用程序」即可 |
-| **macOS (Intel)** | `QDNST-TravelExpense-x.y.z-mac-x64.dmg` | Intel 芯片 Mac，拖入「应用程序」即可 |
-| **Windows (安装版)** | `QDNST-TravelExpense-x.y.z-win-setup.exe` | x64 安装向导，支持自定义目录与桌面快捷方式 |
-| **Windows (绿色版)** | `QDNST-TravelExpense-x.y.z-win-portable.exe` | x64 免安装单文件，双击即用 |
+| **macOS (Apple Silicon)** | `QDNPC-TripExpense-x.y.z-mac-arm64.dmg` | M1 / M2 / M3 / M4 / M5 及后续芯片，拖入「应用程序」即可 |
+| **macOS (Intel)** | `QDNPC-TripExpense-x.y.z-mac-x64.dmg` | Intel 芯片 Mac，拖入「应用程序」即可 |
+| **Windows (安装版)** | `QDNPC-TripExpense-x.y.z-win-setup.exe` | x64 安装向导，支持自定义目录与桌面快捷方式 |
+| **Windows (绿色版)** | `QDNPC-TripExpense-x.y.z-win-portable.exe` | x64 免安装单文件，双击即用 |
 
 <details>
 <summary><b>⚠️ 首次打开出现安全提示怎么办？（macOS / Windows 放行说明）</b></summary>
@@ -169,7 +171,7 @@
   1. **图形界面放行（推荐）**：点击弹窗中的 **“完成”**（切勿点“移到废纸篓”）→ 打开 **「系统设置 → 隐私与安全性」** → 滚至底部点击 **「仍要打开」** 并确认。
   2. **终端一键放行**：执行以下命令后重新打开应用：
      ```bash
-     xattr -cr /Applications/黔东南理工差旅报销助手.app
+     xattr -cr /Applications/QDNPC-TripExpense.app
      ```
 - **Windows**：若出现 SmartScreen 蓝色提示框，点击 **「更多信息 → 仍要运行」** 即可。
 
@@ -247,6 +249,6 @@ travel-expense-assistant/
 
 <sub>基于 <a href="LICENSE">MIT License</a> 开源 · 第三方组件包括 Electron、pdf.js、Tesseract.js、fflate 及 tessdata 中文模型</sub>
 <br />
-<sub>黔东南理工职业学院 · 教育技术与信息中心</sub>
+<sub><b>TripExpense Assistant（出差报销助手）</b> · 软件名称：<code>QDNPC-TripExpense</code> · 黔东南理工职业学院 · 教育技术与信息中心</sub>
 
 </div>

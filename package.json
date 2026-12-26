@@ -1,8 +1,8 @@
 {
   "name": "travel-expense-assistant",
-  "productName": "黔东南理工差旅报销助手",
+  "productName": "QDNPC-TripExpense",
   "version": "2.4.0",
-  "description": "黔东南理工差旅报销助手 — 差旅票据离线识别与报销单据自动生成桌面工具（技术开发：教育技术与信息中心）",
+  "description": "TripExpense Assistant（出差报销助手 / QDNPC-TripExpense）— 差旅票据离线识别与报销单据自动生成桌面工具（技术开发：教育技术与信息中心）",
   "main": "electron/main.js",
   "author": {
     "name": "教育技术与信息中心",
@@ -30,8 +30,8 @@
     "tesseract.js": "^5.1.1"
   },
   "build": {
-    "appId": "edu.qdnst.travel",
-    "productName": "黔东南理工差旅报销助手",
+    "appId": "edu.qdnpc.tripexpense",
+    "productName": "QDNPC-TripExpense",
     "copyright": "Copyright © 教育技术与信息中心",
     "compression": "maximum",
     "afterPack": "scripts/afterPack.js",
@@ -51,7 +51,7 @@
         "zh_CN",
         "en"
       ],
-      "artifactName": "QDNST-TravelExpense-${version}-mac-${arch}.${ext}",
+      "artifactName": "QDNPC-TripExpense-${version}-mac-${arch}.${ext}",
       "target": [
         {
           "target": "dmg",
@@ -87,15 +87,15 @@
       ]
     },
     "nsis": {
-      "artifactName": "QDNST-TravelExpense-${version}-win-setup.${ext}",
+      "artifactName": "QDNPC-TripExpense-${version}-win-setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,
       "createDesktopShortcut": true,
-      "shortcutName": "黔东南理工差旅报销助手"
+      "shortcutName": "QDNPC-TripExpense"
     },
     "portable": {
-      "artifactName": "QDNST-TravelExpense-${version}-win-portable.${ext}"
+      "artifactName": "QDNPC-TripExpense-${version}-win-portable.${ext}"
     }
   },
   "repository": {
