@@ -38,9 +38,9 @@
 ---
 
 <div align="center">
-  <img src="docs/screenshot.png" alt="TripExpense Assistant（出差报销助手）v2.4.1 工作台界面" width="100%" />
+  <img src="docs/screenshot.png" alt="TripExpense Assistant（出差报销助手）v2.4.2 工作台界面" width="100%" />
   <br />
-  <sub>▲ <b>v2.4.1 实机工作台界面</b>：左侧核心信息渐进披露 · 中间整夹拖入与快速核对 · 右侧 5 套单据实时预览、缩放与版式配置</sub>
+  <sub>▲ <b>v2.4.2 实机工作台界面</b>：左侧核心信息渐进披露 · 中间整夹拖入与快速核对 · 右侧 5 套单据实时预览、缩放与版式配置</sub>
 </div>
 
 ---
@@ -157,8 +157,10 @@
 | :--- | :--- | :--- |
 | **macOS (Apple Silicon)** | `QDNPC-TripExpense-x.y.z-mac-arm64.dmg` | M1 / M2 / M3 / M4 / M5 及后续芯片，拖入「应用程序」即可 |
 | **macOS (Intel)** | `QDNPC-TripExpense-x.y.z-mac-x64.dmg` | Intel 芯片 Mac，拖入「应用程序」即可 |
-| **Windows (安装版)** | `QDNPC-TripExpense-x.y.z-win-setup.exe` | x64 安装向导，支持自定义目录与桌面快捷方式 |
+| **Windows (安装版)** | `QDNPC-TripExpense-x.y.z-win-setup.exe` | x64 安装向导，快捷方式名 `出差报销助手 (QDNPC)` |
 | **Windows (绿色版)** | `QDNPC-TripExpense-x.y.z-win-portable.exe` | x64 免安装单文件，双击即用 |
+
+> **老用户升级提示（从 `v2.4.0` 及更早版本迁移）**：自 `v2.4.2` 起启动时会自动将旧版历史报销记录、原票附件与跨单查重指纹**增量合并迁移**至新目录（绝不删除旧数据）。确认无误后，可手动卸载/移除旧的 `黔东南理工差旅报销助手` 图标，并重新点击一次「记住常用信息」保存个人默认填单资料。
 
 <details>
 <summary><b>⚠️ 首次打开出现安全提示怎么办？（macOS / Windows 放行说明）</b></summary>
@@ -231,7 +233,7 @@ TripExpense-Assistant/
 │   ├── forms.js                 五套标准单据 HTML 模板（CSS 隔离合并打印与 2200px 2-up 拼版）
 │   └── assets/logo.svg          应用矢量图标
 ├── docs/
-│   ├── screenshot.png           v2.4.1 最新实机界面截图
+│   ├── screenshot.png           v2.4.2 最新实机界面截图
 │   ├── image.png                一页看懂 · 三步上手高清指南海报
 │   ├── guide-video-cover.jpg    上手演示视频封面图
 │   └── 3set.MOV                 23 秒三步上手演示视频（1080P）

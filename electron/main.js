@@ -61,48 +61,17 @@ function registerProtocol() {
   });
 }
 
-const LEGACY_USERDATA_NAMES = ['黔东南理工差旅报销助手'];
+const { migrateLegacyRecords } = require('./migrate');
 
-function hasRecordsContent(recordsDir) {
-  try {
-    if (!fs.existsSync(recordsDir)) return false;
-    return fs.readdirSync(recordsDir).some((n) => n && n !== '.DS_Store');
-  } catch {
-    return false;
-  }
-}
-
-// 更名兼容：一次性将旧版 userData/records/ 安全拷贝至新目录（绝不删除旧目录；写标记防清空后死灰复燃）
+// 更名兼容：增量合并迁移旧版 userData/records/（不因已有草稿跳过历史单，不删旧目录，失败可重试）
 function migrateLegacyRecordsIfNeeded() {
   try {
-    const curUserData = path.resolve(app.getPath('userData'));
-    const markerPath = path.join(curUserData, '.migrated-from-legacy.json');
-    if (fs.existsSync(markerPath)) return;
-
-    const appDataDir = app.getPath('appData');
-    const curRecords = path.join(curUserData, 'records');
-    fs.mkdirSync(curUserData, { recursive: true });
-
-    let migratedFrom = '';
-    if (!hasRecordsContent(curRecords)) {
-      for (const oldName of LEGACY_USERDATA_NAMES) {
-        const oldDir = path.resolve(path.join(appDataDir, oldName));
-        if (oldDir === curUserData) continue;
-        const oldRecords = path.join(oldDir, 'records');
-        if (!hasRecordsContent(oldRecords)) continue;
-        fs.cpSync(oldRecords, curRecords, { recursive: true, force: false, errorOnExist: false });
-        migratedFrom = oldDir;
-        break;
-      }
-    }
-
-    atomicWriteJson(markerPath, {
-      from: migratedFrom,
-      migrated: Boolean(migratedFrom),
-      at: new Date().toISOString(),
+    migrateLegacyRecords({
+      appDataDir: app.getPath('appData'),
+      curUserDataDir: app.getPath('userData'),
     });
   } catch {
-    // 迁移失败绝不阻断正常启动，旧目录数据保持完好
+    // 迁移失败绝不阻断正常启动，且未写标记以便下次重试
   }
 }
 
@@ -148,7 +117,7 @@ function showAboutDialog() {
     detail: [
       `软件名称：${APP_PACKAGE}`,
       `技术开发：${APP_ORG}`,
-      '政策版本：QDNST-2024.46-v2.1（依据黔东南财行〔2024〕46号，2024-09-25生效）',
+      '政策版本：QDNPC-2024.46-v2.1（依据黔东南财行〔2024〕46号，2024-09-25生效）',
       '离线运行说明：应用不发起网络请求，OCR 模型与 PDF 字体资源均内置随应用本地加载；草稿与历史记录存放于本机应用数据目录，可在历史记录面板一键彻底清除。',
     ].join('\n\n'),
     buttons: ['确定'],
