@@ -61,6 +61,51 @@ function registerProtocol() {
   });
 }
 
+const LEGACY_USERDATA_NAMES = ['黔东南理工差旅报销助手'];
+
+function hasRecordsContent(recordsDir) {
+  try {
+    if (!fs.existsSync(recordsDir)) return false;
+    return fs.readdirSync(recordsDir).some((n) => n && n !== '.DS_Store');
+  } catch {
+    return false;
+  }
+}
+
+// 更名兼容：一次性将旧版 userData/records/ 安全拷贝至新目录（绝不删除旧目录；写标记防清空后死灰复燃）
+function migrateLegacyRecordsIfNeeded() {
+  try {
+    const curUserData = path.resolve(app.getPath('userData'));
+    const markerPath = path.join(curUserData, '.migrated-from-legacy.json');
+    if (fs.existsSync(markerPath)) return;
+
+    const appDataDir = app.getPath('appData');
+    const curRecords = path.join(curUserData, 'records');
+    fs.mkdirSync(curUserData, { recursive: true });
+
+    let migratedFrom = '';
+    if (!hasRecordsContent(curRecords)) {
+      for (const oldName of LEGACY_USERDATA_NAMES) {
+        const oldDir = path.resolve(path.join(appDataDir, oldName));
+        if (oldDir === curUserData) continue;
+        const oldRecords = path.join(oldDir, 'records');
+        if (!hasRecordsContent(oldRecords)) continue;
+        fs.cpSync(oldRecords, curRecords, { recursive: true, force: false, errorOnExist: false });
+        migratedFrom = oldDir;
+        break;
+      }
+    }
+
+    atomicWriteJson(markerPath, {
+      from: migratedFrom,
+      migrated: Boolean(migratedFrom),
+      at: new Date().toISOString(),
+    });
+  } catch {
+    // 迁移失败绝不阻断正常启动，旧目录数据保持完好
+  }
+}
+
 // ---------- 本地持久化目录（草稿与历史报销记录） ----------
 function getRecordsDir() {
   const dir = path.join(app.getPath('userData'), 'records');
@@ -934,6 +979,7 @@ ipcMain.handle('app:info', () => ({
 
 // ---------- 生命周期 ----------
 app.whenReady().then(() => {
+  migrateLegacyRecordsIfNeeded();
   cleanupStaleTempFiles();
   registerProtocol();
   buildAppMenu();
